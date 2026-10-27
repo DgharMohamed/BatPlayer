@@ -1,6 +1,6 @@
 /*
- * BatPlayer design tokens. Dark is the default theme; a light palette that
- * respects the system preference arrives with the settings milestone.
+ * BatPlayer design tokens. Dark is the default theme; the persisted light
+ * palette activates behind `data-theme="light"` (see stores/settings.ts).
  */
 :root {
   color-scheme: dark;
@@ -27,4 +27,28 @@
 
   --transition-fast: 140ms ease;
   --transition-medium: 240ms ease;
+}
+
+/*
+ * Light palette (*the* persisted dark/light switch). Components that still
+ * hardcode dark rgba panels (notice, mini player, context menu, …) get
+ * converted during the 0.2.0 RTL/theme review; until then light stays an
+ * opt-in, restore-first setting.
+ */
+[data-theme="light"] {
+  color-scheme: light;
+
+  --bg: #f4f4f6;
+  --bg-elevated: #ffffff;
+  --overlay: rgba(255, 255, 255, 0.92);
+  --border: rgba(0, 0, 0, 0.12);
+
+  --text: #1b1b20;
+  --text-dim: #5a5a64;
+  --text-faint: #8a8a94;
+
+  /* Darker amber so the identity survives on white. */
+  --accent: #a67c00;
+  --accent-soft: rgba(166, 124, 0, 0.24);
+  --danger: #c73a3a;
 }

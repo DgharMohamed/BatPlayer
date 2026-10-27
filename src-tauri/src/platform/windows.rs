@@ -109,10 +109,8 @@ impl VideoSurface {
 
     /// Reserves a right-side playlist dock and resizes the native video area.
     pub fn set_playlist_width(&self, logical_width: f64) -> Result<(), Error> {
-        self.playlist_width.store(
-            logical_width.max(0.0).round() as i32,
-            Ordering::Relaxed,
-        );
+        self.playlist_width
+            .store(logical_width.max(0.0).round() as i32, Ordering::Relaxed);
         self.resize_to_fit()
     }
 
@@ -154,8 +152,7 @@ impl VideoSurface {
     fn content_size(&self, parent: HWND) -> Result<(i32, i32), Error> {
         let (width, height) = unsafe { client_size(parent)? };
         let dpi = unsafe { GetDpiForWindow(parent) }.max(96);
-        let dock_width = (f64::from(self.playlist_width.load(Ordering::Relaxed))
-            * f64::from(dpi)
+        let dock_width = (f64::from(self.playlist_width.load(Ordering::Relaxed)) * f64::from(dpi)
             / 96.0)
             .round() as i32;
         Ok((width.saturating_sub(dock_width).max(1), height))

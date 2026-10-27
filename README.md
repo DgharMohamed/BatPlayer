@@ -6,8 +6,10 @@ BatPlayer is a modern, cross-platform media player built with Tauri v2 and
 libmpv. It pairs mpv playback with a dark, minimal interface and an
 electric-yellow (`#FFD400`) bat-wing accent.
 
-**Project status:** Milestone 2 of 6 is complete. Playback is wired end to end.
-See the [roadmap](#roadmap) for planned work.
+**Project status:** Milestones 1–3 are complete and most of milestone 4 (the
+full playlist behaviour — auto-advance, loop, shuffle) already ships. In
+progress for 0.2.0: persisted settings, an Arabic interface with RTL, and
+playlist persistence; see `docs/next-milestone-plan.md`.
 
 ## Contents
 
@@ -15,6 +17,7 @@ See the [roadmap](#roadmap) for planned work.
 - [Technology](#technology)
 - [Getting started](#getting-started)
 - [Development commands](#development-commands)
+- [Verification](#verification)
 - [Keyboard shortcuts](#keyboard-shortcuts)
 - [Architecture](#architecture)
 - [Autotest](#autotest)
@@ -25,15 +28,31 @@ See the [roadmap](#roadmap) for planned work.
 
 ## Features
 
-- Play media through the libmpv playback engine.
-- Open, seek, adjust volume and playback speed, and switch audio and subtitle
-  tracks.
-- Queue whole folders: Media ▸ Open Folder… or drop a folder onto the window,
-  and every media file inside (recursively) joins the queue in a stable
-  alphabetical order; mixed file + folder drops work too.
-- Use a native video surface with HTML controls layered over it.
-- Run on Windows, Linux, and macOS, with platform-specific support and testing
-  noted below.
+- Play video and audio through the libmpv playback engine with hardware
+  acceleration.
+- Open single files or whole folders (recursively scanned), or drag and drop
+  files and folders onto the window to queue them.
+- Playlist with auto-advance, loop modes (off / all / one) and shuffled play
+  order; files that cannot play are skipped automatically.
+- Recent-files menu and resume-from-last-position when reopening a file.
+- Cycle audio and subtitle tracks, and attach external subtitle files.
+- Playback speed from 0.25× to 4× and volume up to 130 % with mute — the
+  audio levels persist across restarts.
+- Fullscreen mode and frame snapshots saved into the Pictures folder.
+- Always-on-top mini player mode.
+- Frameless window with custom chrome: VLC-style menus, an on-screen OSD,
+  transient notices, a right-click context menu, and control bars that
+  auto-hide during playback and stay visible while the pointer or keyboard
+  focus rests on them.
+- VLC-parity keyboard shortcuts (see the table below) plus mouse-wheel
+  volume over the video.
+- Windows integration: file associations, "Open with" routed into a single
+  running instance, a bilingual (English/Arabic) NSIS installer, and an
+  automated release pipeline with SHA-256 verification.
+- Cross-platform architecture with per-OS video-surface modules. Windows is
+  implemented and verified; the Linux and macOS surfaces are stubs and
+  non-Windows builds cannot start yet (tracked as W7 in
+  `docs/next-milestone-plan.md`).
 
 ## Technology
 
@@ -107,6 +126,28 @@ powershell -ExecutionPolicy Bypass -File scripts/generate-windows-branding.ps1
 The source logo is `src-tauri/icons/batplayer-logo-source.png`; generated
 icons and NSIS artwork live in `src-tauri/icons/`.
 
+## Verification
+
+Static checks:
+
+```bash
+npm run check        # Svelte and TypeScript checks
+cargo fmt --check    # Formatting (run from src-tauri/)
+cargo clippy --all-targets -- -D warnings
+cargo test           # Unit tests: player, history, settings, media scan
+```
+
+Scripted proofs against a running app (Windows only):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/autotest.ps1
+powershell -ExecutionPolicy Bypass -File scripts/window-probe.ps1
+```
+
+The installer helpers (compile, click-through, association probe) live in
+`scripts/installer/`; the release itself ships through
+`scripts/publish-release.ps1`.
+
 ## Keyboard shortcuts
 
 VLC-parity keys are marked like here (`q`) and behavioral notes live in
@@ -114,13 +155,13 @@ VLC-parity keys are marked like here (`q`) and behavioral notes live in
 
 | Key | Action |
 | --- | --- |
-| `Ctrl+O` | Open a media file (replaces the playlist) |
+| `Ctrl+O` | Open a media file (replaces the queue) |
 | `Ctrl+L` | Toggle the playlist drawer |
 | `Space` / `K` (q: `Space`) | Play or pause |
-| `F` / double-click video | Toggle fullscreen (`Esc` exits) |
-| `←` / `→` | Seek −5 s / +5 s |
+| `F` / `F11` / double-click video | Toggle fullscreen (`Esc` exits) |
+| `←` / `→` | Seek ±10 s (short jump) |
 | `Shift+←` / `Shift+→` (q) | Seek ±3 s (extrashort) |
-| `Alt+←` / `Alt+→` (q) | Seek ±10 s (short) |
+| `Alt+←` / `Alt+→` (q) | Seek ±10 s (same as the plain arrows) |
 | `Ctrl+←` / `Ctrl+→` (q) | Seek ±60 s (medium) |
 | `Ctrl+Alt+←` / `Ctrl+Alt+→` (q) | Seek ±300 s (long) |
 | `↑` / `↓` / `Ctrl+↑` / `Ctrl+↓` (q) | Increase or decrease volume (5 %) |
@@ -128,12 +169,19 @@ VLC-parity keys are marked like here (`q`) and behavioral notes live in
 | `N` / `P` (q) | Next / previous item in the queue |
 | `L` (q) | Cycle loop: off → loop all → repeat current |
 | `R` (q) | Toggle random play order |
-| `E` | Stop (alias; `Esc` while loading cancels the load) |
-| `[` / `]` (q) / `+` / `−` (q) / `Backspace` | Slower / faster / ±1.0 speed jump / normal speed |
-| `,` / `.` | Previous or next frame while paused |
-| `S` or `Shift+S` (q: `Shift+s`) | Save a snapshot to Pictures |
+| `S` | Stop (the position stays as the resume point) |
+| `Shift+S` (q: `Shift+s`) | Save a snapshot to Pictures |
+| `E` | Step one frame forward |
+| `,` / `.` | Step one frame backward / forward |
+| `[` / `]` (q) | Slower / faster (0.25× steps) |
+| `+` / `−` (q) | Speed jump of ±1.0× |
+| `=` / `Backspace` | Reset speed to 1.0× |
 | `A` / `B` (q) / `V` (q) | Cycle audio / audio (VLC) / subtitle track |
-| Mouse wheel over video | Volume steps (BatPlayer addition) |
+| Mouse wheel over video | Volume ±2 % steps (BatPlayer addition) |
+
+Notes: `Esc` while a file is loading cancels the load; otherwise `Esc` leaves
+fullscreen. Seek arrows and the speed/frame keys need a loaded file (paused
+still counts).
 
 `q:` = the matching default in VLC Media Player 3.0.x, used as the behavioral
 reference; plain entries are BatPlayer's own.
@@ -219,9 +267,11 @@ src-tauri/
 │  ├─ platform/      # Native video surface per OS
 │  ├─ commands.rs    # Tauri commands for playback and media controls
 │  ├─ player/        # mpv wrapper, observed properties, and event thread
+│  ├─ media_scan.rs  # Expands picked/dropped files and folders into a queue
+│  ├─ open_with.rs   # "Open with" boot pull and second-launch forwarding
 │  ├─ autotest.rs    # Debug-build environment-variable test hooks
-│  ├─ settings.rs    # Persisted configuration (planned for Milestone 4)
-│  └─ history.rs     # Resume positions and recent files (planned for Milestone 3)
+│  ├─ settings.rs    # Persisted settings: audio, playback, locale, theme, paths
+│  └─ history.rs     # Resume positions and recent files
 ├─ mpv/              # Vendored libmpv files (gitignored; populated by fetch script)
 src/
 ├─ api/              # Typed invoke/listen bindings to Rust commands
@@ -239,25 +289,30 @@ scripts/
 
 ## Roadmap
 
+Detailed tracking lives in `docs/next-milestone-plan.md`.
+
 1. **Skeleton** — Tauri v2 project, transparent webview, and empty native video
    child window. **Complete.**
 2. **Playback** — mpv embedding, open/play/seek/volume/fullscreen, and property
    events to the UI. **Complete.**
-3. **Full MVP UI and history** — Recent files in the File menu, resume playback
-   when reopening a file, and track menu polish.
+3. **Full MVP UI and history** — Recent files, resume playback, track menus,
+   mini player, and the NSIS installer. **Complete.**
 4. **Playlist and settings** — Queue with next/previous, auto-advance, loop and
-   shuffle; persistent settings for theme, language, and defaults.
-5. **Packaging and CI** — Linux, Windows, and macOS.
-6. **Polish** — Video adjustments, A-B loop, media info, internationalization,
-   themes, and Windows SMTC media keys.
+   shuffle: **complete.** Persisted settings (locale, theme, playback
+   defaults) and playlist persistence: **in progress for 0.2.0.**
+5. **Packaging and CI** — Windows installer and the release pipeline are done.
+   Remaining: Linux and macOS packages and CI in this repository.
+6. **Polish** — Video adjustments, A-B loop, media info, and Windows SMTC
+   media keys; internationalization (Arabic + RTL) lands in 0.2.0.
 
 ## Platform notes
 
 - **Windows:** The video surface is a `WS_CHILD` window below the WebView2 host.
   Webview transparency composites the native surface, and resize tracking has
   been verified. Avoid window-level transparency (see [Architecture](#architecture)).
-  The surface uses the parent's client rectangle in physical pixels; additional
-  multi-monitor DPI edge cases are planned for Milestone 3.
+  The surface uses the parent's client rectangle in physical pixels; remaining
+  mixed-DPI multi-monitor edge cases are tracked in `docs/next-milestone-plan.md`
+  (W6).
 - **Linux:** mpv `wid` embedding requires X11 or XWayland. Under Wayland, run
   through XWayland (for example, with `GDK_BACKEND=x11`).
 - **macOS:** NSView changes must happen on the main thread. Embedding and

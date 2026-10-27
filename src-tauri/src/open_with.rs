@@ -73,9 +73,9 @@ impl PendingOpenFiles {
 pub fn open_file_candidates(argv: &[String], cwd: Option<&Path>) -> Vec<String> {
     // The player binary: path equality is case-sensitive on Windows, so the
     // executable's own file name is the reliable self-reference test.
-    let exe_name = std::env::current_exe().ok().and_then(|exe| {
-        Some(exe.file_name()?.to_ascii_lowercase())
-    });
+    let exe_name = std::env::current_exe()
+        .ok()
+        .and_then(|exe| Some(exe.file_name()?.to_ascii_lowercase()));
 
     let mut out = Vec::new();
     for raw in argv {
@@ -84,8 +84,7 @@ pub fn open_file_candidates(argv: &[String], cwd: Option<&Path>) -> Vec<String> 
             continue;
         }
         let path = Path::new(arg);
-        let is_self = path.file_name().map(|name| name.to_ascii_lowercase())
-            == exe_name;
+        let is_self = path.file_name().map(|name| name.to_ascii_lowercase()) == exe_name;
         if is_self {
             continue; // the program itself, not a media path
         }

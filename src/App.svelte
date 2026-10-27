@@ -24,6 +24,7 @@
   } from "./stores/window";
   import { runPlaylistScenes } from "./autotest/scenes";
   import { keepChromeVisible, pinChromeFocus } from "./stores/chrome";
+  import { bindSettings } from "./stores/settings";
   import { bindHistory } from "./stores/history";
   import { playlistDockWidth, playlistOpen } from "./stores/playlist";
   import {
@@ -100,6 +101,8 @@
     void (async () => {
       cleanups.push(await bindPlayerEvents());
       cleanups.push(await bindWindowState());
+      // Settings pull is one shot; the appearance lands on <html> here.
+      await bindSettings();
       cleanups.push(await bindHistory());
       // OS "Open with". Subscribe BEFORE the boot pull: the pull flips later
       // arrivals from queued to pushed, so the listener must exist first.

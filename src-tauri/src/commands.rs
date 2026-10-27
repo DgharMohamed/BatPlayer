@@ -5,9 +5,9 @@ use tauri::{Emitter, Manager, State};
 
 use crate::history::{History, RecentEntry};
 use crate::media_scan::{MediaResolve, expand_inputs};
-use crate::player::{Player, PlayerError, TrackInfo};
 use crate::platform::VideoSurface;
-use crate::settings::Settings;
+use crate::player::{Player, PlayerError, TrackInfo};
+use crate::settings::{Settings, SettingsDoc, SettingsPatch};
 
 type PlayerResult = Result<(), String>;
 type TrackResult = Result<TrackInfo, String>;
@@ -118,10 +118,17 @@ pub fn load_file(
     app: tauri::AppHandle,
     player: State<'_, Player>,
     history: State<'_, History>,
+    settings: State<'_, Settings>,
 ) -> Result<ResumeHint, String> {
     // Read before any state changes: this is the progress of *previous*
-    // sessions of `path`, not of the one starting now.
-    let (position, duration) = history.resume_point(&path);
+    // sessions of `path`, not of the one starting now. With resume off
+    // (playback.resumeEnabled) the file plays from the start; progress
+    // keeps being recorded either way, so re-enabling picks up later.
+    let (position, duration) = if settings.playback().resume_enabled {
+        history.resume_point(&path)
+    } else {
+        (0.0, 0.0)
+    };
     player.load_file(&path).map_err(map)?;
     // A successful load bumps the file to the top of "Open Recent" —
     // whoever triggered it (dialog, drag-and-drop, recent entry).
@@ -141,6 +148,23 @@ pub fn save_position(path: String, position: f64, duration: f64, history: State<
 #[tauri::command]
 pub fn recent_files(history: State<'_, History>) -> Vec<RecentEntry> {
     history.recent()
+}
+
+/// The full settings document, the boot pull the webview makes once. Audio
+/// keeps its own cheaper path: `set_volume`/`set_mute` write player and
+/// settings in one call.
+#[tauri::command]
+pub fn get_settings(settings: State<'_, Settings>) -> SettingsDoc {
+    settings.document()
+}
+
+/// Applies a partial patch from the webview: only the sections present on
+/// the wire replace their stored copy. Missing fields inside a present
+/// section fail deserialization loudly in debug, so the store cannot
+/// silently drop a field it forgot to fill.
+#[tauri::command]
+pub fn set_settings(patch: SettingsPatch, settings: State<'_, Settings>) {
+    settings.patch(patch);
 }
 
 #[tauri::command]
@@ -192,8 +216,16 @@ pub fn set_mute(
 }
 
 #[tauri::command]
-pub fn set_speed(speed: f64, player: State<'_, Player>) -> PlayerResult {
-    player.set_speed(speed).map_err(map)
+pub fn set_speed(
+    speed: f64,
+    player: State<'_, Player>,
+    settings: State<'_, Settings>,
+) -> PlayerResult {
+    player.set_speed(speed).map_err(map)?;
+    // The speed is a user choice: persist it so the next session starts
+    // where this one left off (VLC saves it too).
+    settings.set_playback_speed(speed);
+    Ok(())
 }
 
 #[tauri::command]
@@ -217,17 +249,32 @@ pub fn frame_step(direction: i32, player: State<'_, Player>) -> PlayerResult {
     player.frame_step(direction).map_err(map)
 }
 
-/// Saves a screenshot to the user's Pictures folder (mpv's default naming
-/// convention) and returns the written path.
+/// Saves a screenshot to the configured folder (`paths.screenshots`) when
+/// it exists, else to the user's Pictures folder (mpv's default naming
+/// convention, Downloads fallback), and returns the written path.
 #[tauri::command]
-pub fn screenshot(app: tauri::AppHandle, player: State<'_, Player>) -> ScreenshotResult {
-    let folder = app
-        .path()
-        .picture_dir()
+pub fn screenshot(
+    app: tauri::AppHandle,
+    player: State<'_, Player>,
+    settings: State<'_, Settings>,
+) -> ScreenshotResult {
+    let folder = configured_screenshot_dir(&settings.paths().screenshots)
+        .map(Ok)
+        .unwrap_or_else(|| app.path().picture_dir())
         .or_else(|_| app.path().download_dir())
         .map_err(|_| map(PlayerError::NoScreenshotDir))?;
     player
         .screenshot(&folder)
         .map(|path| path.to_string_lossy().into_owned())
         .map_err(map)
+}
+
+/// The path override only applies when it names a real directory; an empty
+/// or missing one falls back to the system folders above.
+fn configured_screenshot_dir(configured: &str) -> Option<std::path::PathBuf> {
+    if configured.trim().is_empty() {
+        return None;
+    }
+    let path = std::path::PathBuf::from(configured);
+    path.is_dir().then_some(path)
 }

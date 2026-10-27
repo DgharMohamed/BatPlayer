@@ -76,8 +76,14 @@ pub struct Player {
 impl Player {
     /// Creates the mpv instance rendering into the native `wid` surface and
     /// starts the event-loop thread. `audio` applies the persisted volume
-    /// and mute before the first event reaches the frontend.
-    pub fn new(wid: i64, app: AppHandle, audio: AudioState) -> Result<Self, PlayerError> {
+    /// and mute before the first event reaches the frontend, and `speed`
+    /// restores the saved playback speed the same way.
+    pub fn new(
+        wid: i64,
+        app: AppHandle,
+        audio: AudioState,
+        speed: f64,
+    ) -> Result<Self, PlayerError> {
         let mpv = Mpv::with_initializer(|init: MpvInitializer| {
             configure(init, wid)?;
             Ok(())
@@ -98,6 +104,14 @@ impl Player {
             && let Err(err) = mpv.set_property("mute", audio.mute)
         {
             eprintln!("failed to restore the saved mute state: {err}");
+        }
+        // Speed is not file-local in mpv, so one set here persists across
+        // every file this instance plays until the user changes it.
+        let default_speed = 1.0;
+        if speed != default_speed
+            && let Err(err) = mpv.set_property("speed", speed)
+        {
+            eprintln!("failed to restore the saved speed: {err}");
         }
 
         // Observed properties → frontend. ids are stable per property.

@@ -32,10 +32,8 @@ pub fn run() {
     // reports SECOND launches, so this process's own argv is captured here;
     // consumed by the webview's boot pull in setup.
     let cwd = std::env::current_dir();
-    let boot_files = open_with::open_file_candidates(
-        &std::env::args().collect::<Vec<_>>(),
-        cwd.as_deref().ok(),
-    );
+    let boot_files =
+        open_with::open_file_candidates(&std::env::args().collect::<Vec<_>>(), cwd.as_deref().ok());
 
     tauri::Builder::default()
         // Registered first by plugin convention: a second launch (chosen
@@ -66,6 +64,8 @@ pub fn run() {
             commands::screenshot,
             commands::recent_files,
             commands::clear_history,
+            commands::get_settings,
+            commands::set_settings,
             commands::set_playlist_dock,
             commands::open_external,
         ])
@@ -110,11 +110,18 @@ pub fn run() {
 
             // mpv owns the surface from here on; its event thread forwards
             // property changes to the webview as `player-event`s. The
-            // persisted volume/mute is applied before any event can arrive.
+            // persisted volume/mute/speed are applied before any event can
+            // arrive.
             let data_dir = app.path().app_data_dir()?;
             let settings = settings::Settings::open(&data_dir);
-            let audio = settings.audio();
-            app.manage(Player::new(surface.wid()?, app.handle().clone(), audio)?);
+            let doc = settings.document();
+            let audio = doc.audio;
+            app.manage(Player::new(
+                surface.wid()?,
+                app.handle().clone(),
+                audio,
+                doc.playback.speed,
+            )?);
 
             let app_handle = app.handle().clone();
             window.on_window_event(move |event| {
