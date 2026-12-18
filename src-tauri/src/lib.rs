@@ -11,9 +11,14 @@ pub(crate) mod media_scan;
 pub mod open_with;
 pub mod platform;
 mod player;
+pub(crate) mod playlist;
 pub(crate) mod settings;
 pub mod storage;
 
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
 use std::time::Duration;
 
 use tauri::{
@@ -51,23 +56,40 @@ pub fn run() {
             commands::autotest_scene_names,
             commands::autotest_log,
             commands::play_pause,
+            commands::set_paused,
             commands::stop,
             commands::seek_to,
             commands::seek_by,
             commands::set_volume,
             commands::set_mute,
             commands::set_speed,
+            commands::set_stream_quality,
             commands::cycle_audio,
             commands::cycle_subtitle,
             commands::add_subtitle_file,
+            commands::track_list,
+            commands::chapter_list,
+            commands::set_audio_track,
+            commands::set_subtitle_track,
+            commands::change_sub_delay,
+            commands::change_audio_delay,
+            commands::jump_chapter,
             commands::frame_step,
+            commands::set_mpv_option,
+            commands::read_text_file,
+            commands::write_text_file,
             commands::screenshot,
             commands::recent_files,
             commands::clear_history,
             commands::get_settings,
             commands::set_settings,
+            commands::get_playlist,
+            commands::save_playlist,
             commands::set_playlist_dock,
             commands::open_external,
+            commands::check_ytdlp,
+            commands::read_clipboard_text,
+            commands::write_clipboard_text,
         ])
         .setup(|app| {
             // The window itself must stay OPAQUE: on Windows, Tauri's
@@ -104,6 +126,7 @@ pub fn run() {
             // the transparent webview eats every WM_NCHITTEST at the window
             // edges: no edge-drag resizing, no Snap-by-drag. Degradable, so a
             // failure is logged instead of failing the boot.
+            #[cfg(target_os = "windows")]
             if let Err(err) = platform::attach_resize_ring(&window) {
                 eprintln!("failed to attach the frameless resize ring: {err}");
             }
@@ -121,37 +144,48 @@ pub fn run() {
                 app.handle().clone(),
                 audio,
                 doc.playback.speed,
+                doc.playback.auto_load_subtitles,
+                &doc.playback.stream_quality,
             )?);
 
             let app_handle = app.handle().clone();
+            let resize_gen = Arc::new(AtomicU64::new(0));
             window.on_window_event(move |event| {
-                if let WindowEvent::Resized(_) = event
-                    && let Err(err) = surface.resize_to_fit()
-                {
-                    eprintln!("failed to resize the video surface: {err}");
-                }
-                // The fullscreen transition settles its client size over
-                // several events, and mpv's `wid` renderer can latch onto a
-                // transient one and keep presenting at that stale geometry
-                // (picture top-left, rest of the screen black). Once the
-                // resize burst is over, force two WM_SIZE steps so mpv
-                // re-reads the settled size. Redundant nudges are harmless.
-                let nudger = surface.clone();
-                let handle = app_handle.clone();
-                std::thread::spawn(move || {
-                    std::thread::sleep(Duration::from_millis(250));
-                    let _ = handle.run_on_main_thread(move || {
-                        if let Err(err) = nudger.force_repaint() {
-                            eprintln!("failed to nudge the video surface: {err}");
+                if let WindowEvent::Resized(_) = event {
+                    if let Err(err) = surface.resize_to_fit() {
+                        eprintln!("failed to resize the video surface: {err}");
+                    }
+                    // The fullscreen transition settles its client size over
+                    // several events, and mpv's `wid` renderer can latch onto a
+                    // transient one and keep presenting at that stale geometry
+                    // (picture top-left, rest of the screen black). Debounce
+                    // using a generation counter so only the final resize in a
+                    // burst nudges mpv to re-read the settled size.
+                    let generation = resize_gen.fetch_add(1, Ordering::Relaxed) + 1;
+                    let current_gen = Arc::clone(&resize_gen);
+                    let nudger = surface.clone();
+                    let handle = app_handle.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_millis(250));
+                        if current_gen.load(Ordering::Relaxed) != generation {
+                            return;
                         }
+                        let _ = handle.run_on_main_thread(move || {
+                            if let Err(err) = nudger.force_repaint() {
+                                eprintln!("failed to nudge the video surface: {err}");
+                            }
+                        });
                     });
-                });
+                }
             });
 
             // Persisted recent-files state for the File menu (Milestone 3),
             // plus the resume points and audio settings read above.
             app.manage(history::History::open(&data_dir));
             app.manage(settings);
+            // Persisted queue state for the playlist panel (0.2.0), read
+            // with the same graceful degradation as history and settings.
+            app.manage(playlist::Playlist::open(&data_dir));
 
             // Hand this launch's own command-line media paths to the open-with
             // queue (delivered on the webview's boot pull), then publish the

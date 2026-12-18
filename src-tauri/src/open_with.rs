@@ -66,6 +66,65 @@ impl PendingOpenFiles {
     }
 }
 
+/// Strips whitespace, matching quotes, or angle brackets around a pasted or
+/// command-line URL/path token.
+pub(crate) fn strip_url_wrappers(raw: &str) -> &str {
+    let mut s = raw.trim();
+    if s.len() >= 2
+        && ((s.starts_with('"') && s.ends_with('"'))
+            || (s.starts_with('\'') && s.ends_with('\''))
+            || (s.starts_with('<') && s.ends_with('>')))
+    {
+        s = s[1..s.len() - 1].trim();
+    }
+    s
+}
+
+/// Normalizes a command-line network URL (upgrades bare `www.` or YouTube
+/// host links to `https://` when they look like a web video URL).
+fn normalize_url_candidate(raw: &str) -> Option<String> {
+    let s = strip_url_wrappers(raw);
+    if s.is_empty() {
+        return None;
+    }
+    if is_network_url(s) {
+        return Some(s.to_owned());
+    }
+    let lower = s.to_ascii_lowercase();
+    if !s.contains(' ')
+        && (lower.starts_with("www.")
+            || lower.starts_with("youtu.be/")
+            || lower.starts_with("youtube.com/")
+            || lower.starts_with("m.youtube.com/"))
+    {
+        let upgraded = format!("https://{s}");
+        if is_network_url(&upgraded) {
+            return Some(upgraded);
+        }
+    }
+    None
+}
+
+/// True when `arg` is a URL with an RFC-style `scheme://` prefix (mpv can
+/// stream exactly those — HTTP(S) media, or the `ytdl` hook resolving a
+/// YouTube page into a real stream). Such arguments must pass through
+/// untouched: joining them against the launch directory would mangle them
+/// into a broken local path.
+pub(crate) fn is_network_url(arg: &str) -> bool {
+    let s = strip_url_wrappers(arg);
+    match s.split_once("://") {
+        Some((scheme, rest)) => {
+            !scheme.is_empty()
+                && !scheme.contains(' ')
+                && scheme
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '-' || c == '.')
+                && !rest.is_empty()
+        }
+        None => false,
+    }
+}
+
 /// Converts one launch's command line into openable paths: drops the program
 /// name (present or not, depending on how the line arrives), command-line
 /// flags and self references; resolves relative inputs against the launching
@@ -81,6 +140,11 @@ pub fn open_file_candidates(argv: &[String], cwd: Option<&Path>) -> Vec<String> 
     for raw in argv {
         let arg = raw.trim();
         if arg.is_empty() || arg.starts_with('-') {
+            continue;
+        }
+        // A network URL is neither a program name nor a relative path.
+        if let Some(url) = normalize_url_candidate(arg) {
+            out.push(url);
             continue;
         }
         let path = Path::new(arg);
@@ -119,4 +183,52 @@ pub fn forward_launch(app: &AppHandle, argv: Vec<String>, cwd: &Path) {
 #[tauri::command]
 pub fn take_pending_open_files(pending: State<'_, PendingOpenFiles>) -> Vec<String> {
     pending.drain()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn candidates_pass_network_urls_through_untouched() {
+        assert_eq!(
+            open_file_candidates(
+                &["https://www.youtube.com/watch?v=dQw4w9WgXcQ".to_owned()],
+                Some(Path::new("C:\\launch")),
+            ),
+            vec!["https://www.youtube.com/watch?v=dQw4w9WgXcQ".to_owned()],
+        );
+    }
+
+    #[test]
+    fn candidates_recognize_all_schemes_but_not_local_paths() {
+        assert!(is_network_url("http://host/stream.mp4"));
+        assert!(is_network_url("HTTPS://HOST/video.mkv"));
+        assert!(is_network_url("rtsp://host/stream"));
+        assert!(is_network_url("sftp+tls://host/media"));
+        assert!(!is_network_url("http: host/stream"));
+        assert!(!is_network_url("https://"));
+        assert!(!is_network_url("scheme with space://x"));
+        assert!(!is_network_url("C:\\Media\\clip.mkv"));
+        assert!(!is_network_url("C:/launch/https://broken"));
+        assert!(!is_network_url("plainfile.mkv"));
+    }
+
+    #[test]
+    fn candidates_still_resolve_relative_local_inputs() {
+        assert_eq!(
+            open_file_candidates(
+                &["clip.mkv".to_owned(), "-flag".to_owned(), String::new()],
+                Some(Path::new("C:\\launch")),
+            ),
+            vec!["C:\\launch\\clip.mkv".to_owned()],
+        );
+        assert_eq!(
+            open_file_candidates(
+                &["C:\\Media\\clip.mkv".to_owned()],
+                Some(Path::new("C:\\launch")),
+            ),
+            vec!["C:\\Media\\clip.mkv".to_owned()],
+        );
+    }
 }

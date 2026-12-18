@@ -8,8 +8,9 @@ electric-yellow (`#FFD400`) bat-wing accent.
 
 **Project status:** Milestones 1–3 are complete and most of milestone 4 (the
 full playlist behaviour — auto-advance, loop, shuffle) already ships. In
-progress for 0.2.0: persisted settings, an Arabic interface with RTL, and
-playlist persistence; see `docs/next-milestone-plan.md`.
+progress for 0.2.0: playlist persistence. Landed already: the persisted
+settings document with its theme and language switchers, and the Arabic
+right-to-left interface; see `docs/next-milestone-plan.md`.
 
 ## Contents
 
@@ -33,13 +34,32 @@ playlist persistence; see `docs/next-milestone-plan.md`.
 - Open single files or whole folders (recursively scanned), or drag and drop
   files and folders onto the window to queue them.
 - Playlist with auto-advance, loop modes (off / all / one) and shuffled play
-  order; files that cannot play are skipped automatically.
+  order; files that cannot play are skipped automatically, and the queue
+  itself (items, play position, loop and shuffle choices) survives a
+  restart.
+- Network streaming through the same queue: Media ▸ "Open URL…" takes an
+  HTTP(S) URL — a direct stream, or a YouTube link when `yt-dlp` is installed
+  and on `PATH` (mpv's built-in `ytdl` hook resolves it). URLs also arrive by
+  drag-and-drop, as a launch or "Open with" argument, and through Open Recent;
+  they keep their own resume points.
+- Network-stream **quality control** in the Video menu: best available (mpv's
+  own choice), 1080p, 720p, 480p or a data-saver minimum. The choice is
+  remembered; picking one while a link plays reopens that link at the new cap
+  and continues from the second it was at — the same position, the same
+  play/pause state, and the progress bar stays put while the new stream
+  resolves. It reaches mpv as `ytdl-format` (page links resolved by yt-dlp)
+  and lowers `hls-bitrate` for the data-saver preset — direct HLS links pick
+  their own variant, since mpv cannot cap HLS by resolution.
 - Recent-files menu and resume-from-last-position when reopening a file.
 - Cycle audio and subtitle tracks, and attach external subtitle files.
-- Playback speed from 0.25× to 4× and volume up to 130 % with mute — the
-  audio levels persist across restarts.
-- Fullscreen mode and frame snapshots saved into the Pictures folder.
+- Playback speed from 0.25× to 4× and volume up to 130 % with mute — speed,
+  volume and mute persist across restarts.
+- Fullscreen mode and frame snapshots, saved to the Pictures folder or one
+  chosen from the Video menu.
 - Always-on-top mini player mode.
+- Dark and light themes plus an English / العربية interface, switched from the
+  View menu and stored with the other settings; Arabic flips the whole layout
+  to right-to-left.
 - Frameless window with custom chrome: VLC-style menus, an on-screen OSD,
   transient notices, a right-click context menu, and control bars that
   auto-hide during playback and stay visible while the pointer or keyboard
@@ -78,6 +98,13 @@ All platforms need [Node.js LTS](https://nodejs.org) and stable
 - **macOS:** Install Xcode Command Line Tools with `xcode-select --install`.
   mpv embedding and window transparency have not yet been tested on macOS.
 
+Playing YouTube (and other yt-dlp-backed) links needs
+[yt-dlp](https://github.com/yt-dlp/yt-dlp) installed and reachable on `PATH`;
+the `ytdl` hook that calls it is built into the bundled mpv library. Direct
+HTTP(S) media streams (a file URL, an IPTV stream) need nothing extra. Without
+yt-dlp, a page link still opens — it simply fails to resolve, with the failure
+shown in the player's notice.
+
 The libmpv DLL and import library are not committed to the repository. On
 Windows, fetch them once with the provided script; this downloads an mpv dev
 build and generates `mpv.lib` using Visual Studio tools:
@@ -103,6 +130,7 @@ already done so.
 
 ```bash
 npm run check        # Svelte and TypeScript checks
+npm run check:i18n   # Dictionary parity and t() call-site check
 npm run build        # Vite production build
 npm run tauri build  # Package the application
 ```
@@ -132,6 +160,7 @@ Static checks:
 
 ```bash
 npm run check        # Svelte and TypeScript checks
+npm run check:i18n   # Dictionary parity and t() call-site check
 cargo fmt --check    # Formatting (run from src-tauri/)
 cargo clippy --all-targets -- -D warnings
 cargo test           # Unit tests: player, history, settings, media scan
@@ -234,6 +263,7 @@ The following environment variables can also be used for manual debugging:
 
 | Variable | Purpose |
 | --- | --- |
+| `BATPLAYER_AUTOTEST_SCENE` | Run the in-app scenes (`q2`…`q7`, comma-separated, or `all`); `url:<link>` streams a network link through the normal open pipeline and asserts it loads (needs network, and `yt-dlp` for page links) |
 | `BATPLAYER_AUTOTEST_FILE` | Automatically play this media file at startup |
 | `BATPLAYER_AUTOTEST_SHOT` | Save an mpv screenshot to this path |
 | `BATPLAYER_MPV_LOG` | Write a verbose mpv log to this path |
@@ -271,13 +301,14 @@ src-tauri/
 │  ├─ open_with.rs   # "Open with" boot pull and second-launch forwarding
 │  ├─ autotest.rs    # Debug-build environment-variable test hooks
 │  ├─ settings.rs    # Persisted settings: audio, playback, locale, theme, paths
+│  ├─ playlist.rs    # Persisted queue: items, play position, loop, shuffle
 │  └─ history.rs     # Resume positions and recent files
 ├─ mpv/              # Vendored libmpv files (gitignored; populated by fetch script)
 src/
 ├─ api/              # Typed invoke/listen bindings to Rust commands
 ├─ components/       # Svelte UI components
 ├─ stores/           # Playback state, auto-hide, and window flags
-├─ i18n/              # Locale files
+├─ i18n/              # Locale files and the reactive locale module
 ├─ styles/           # CSS variables and global styles
 └─ utils/            # Actions, dialogs, media openers, and formatting
 scripts/
@@ -299,11 +330,12 @@ Detailed tracking lives in `docs/next-milestone-plan.md`.
    mini player, and the NSIS installer. **Complete.**
 4. **Playlist and settings** — Queue with next/previous, auto-advance, loop and
    shuffle: **complete.** Persisted settings (locale, theme, playback
-   defaults) and playlist persistence: **in progress for 0.2.0.**
+   defaults) and the theme/language switchers: **complete.** Playlist
+   persistence is **in progress for 0.2.0.**
 5. **Packaging and CI** — Windows installer and the release pipeline are done.
    Remaining: Linux and macOS packages and CI in this repository.
 6. **Polish** — Video adjustments, A-B loop, media info, and Windows SMTC
-   media keys; internationalization (Arabic + RTL) lands in 0.2.0.
+   media keys. Internationalization (Arabic + RTL): **complete** for 0.2.0.
 
 ## Platform notes
 

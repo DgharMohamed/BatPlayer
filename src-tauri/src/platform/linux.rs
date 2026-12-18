@@ -25,6 +25,10 @@ impl VideoSurface {
         Ok(())
     }
 
+    pub fn force_repaint(&self) -> Result<(), Error> {
+        Ok(())
+    }
+
     /// Window id for mpv's `wid` option (an X11 window id). Unavailable until
     /// the X11 subwindow is implemented.
     pub fn wid(&self) -> Result<i64, Error> {

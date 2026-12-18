@@ -1,9 +1,11 @@
 <script lang="ts">
+  import { Pause, Play, Volume2, VolumeX } from "@lucide/svelte";
   import { expoOut } from "svelte/easing";
   import { fly } from "svelte/transition";
 
-  import { t } from "../i18n";
+  import { direction, t } from "../i18n";
   import { osd } from "../stores/osd";
+  import { motionEnter } from "../utils/motion";
   import { formatSpeed, formatTime } from "../utils/time";
 
   /** Feedback still arrives, just without travel, when motion is reduced. */
@@ -29,31 +31,28 @@
   {#if $osd !== null}
     <div
       class="osd"
-      transition:fly={{
-        x: reducedMotion.matches ? 0 : -10,
-        duration: reducedMotion.matches ? 140 : 180,
+      use:motionEnter={{ x: direction() === "rtl" ? 12 : -12, y: 0, scale: 0.96, duration: 0.2 }}
+      out:fly={{
+        x: reducedMotion.matches ? 0 : -8,
+        duration: reducedMotion.matches ? 100 : 140,
         easing: expoOut,
       }}
     >
       {#if $osd.kind === "volume"}
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M3 9v6h4l5 5V4L7 9H3zM16.5 12a4.5 4.5 0 0 0-2.5-4v8a4.5 4.5 0 0 0 2.5-4z" />
-        </svg>
+        <Volume2 size={16} strokeWidth={2} />
         <span>{t("osd.volume")} {$osd.value}%</span>
       {:else if $osd.kind === "muted"}
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path
-            d="M16.5 12a4.5 4.5 0 0 0-2.5-4v2.2l2.5 2.5V12zM19 12a7.5 7.5 0 0 1-.54 2.64l1.51 1.51A9.8 9.8 0 0 0 21 12a9.78 9.78 0 0 0-7-8.77v2.06A7.86 7.86 0 0 1 19 12zM4.27 3 3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25A7.5 7.5 0 0 1 12 19.5a7.57 7.57 0 0 1-.76-.05v2.03A9.8 9.8 0 0 0 12 21.5 9.78 9.78 0 0 0 19.73 21 21 21 0 0 1 4.27 3zM12 4 9.91 6.09 12 8.18V4z"
-          />
-        </svg>
+        <VolumeX size={16} strokeWidth={2} />
         <span>{t("osd.muted")}</span>
       {:else if $osd.kind === "speed"}
         <span class="value"
           ><span class="sr-only">{t("osd.speed")} </span>{formatSpeed($osd.speed)}</span
         >
       {:else if $osd.kind === "seek"}
+        <!-- The arrow points at the target, which sits on the left in RTL. -->
         <span
-          >{formatDelta($osd.delta)} <span aria-hidden="true">→</span> {formatTime(
+          >{formatDelta($osd.delta)}
+          <span aria-hidden="true">{direction() === "rtl" ? "←" : "→"}</span> {formatTime(
             $osd.target,
           )}</span
         >
@@ -66,13 +65,11 @@
       {:else if $osd.kind === "audio"}
         <span>{trackLabel(t("osd.audio"), $osd.current, $osd.total)}</span>
       {:else if $osd.kind === "paused" || $osd.kind === "playing"}
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          {#if $osd.kind === "playing"}
-            <path d="M8 5v14l11-7z" />
-          {:else}
-            <path d="M6 5h4v14H6zM14 5h4v14h-4z" />
-          {/if}
-        </svg>
+        {#if $osd.kind === "playing"}
+          <Play size={15} fill="currentColor" strokeWidth={2} />
+        {:else}
+          <Pause size={15} fill="currentColor" strokeWidth={2} />
+        {/if}
         <span>{t($osd.kind)}</span>
       {:else}
         <span>{trackLabel(t("osd.subtitle"), $osd.current, $osd.total)}</span>
@@ -82,11 +79,15 @@
 </div>
 
 <style>
-  /* The slot stays in the DOM as the live region; only the plate animates. */
+  /*
+   * The slot stays in the DOM as the live region; only the plate animates.
+   * It pins to the inline start, so it moves to the top-right in Arabic and
+   * the speed chip (inline end) takes the empty corner.
+   */
   .osd-slot {
     position: fixed;
     top: 56px;
-    left: 18px;
+    inset-inline-start: 18px;
     z-index: 25;
     pointer-events: none;
   }
@@ -102,14 +103,14 @@
     color: var(--text);
     font-size: 13px;
     font-variant-numeric: tabular-nums;
-    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+    box-shadow: var(--shadow-md);
   }
 
-  .osd svg {
+  .osd :global(svg) {
     width: 16px;
     height: 16px;
     flex: none;
-    fill: var(--accent);
+    color: var(--accent);
   }
 
   .osd .value {

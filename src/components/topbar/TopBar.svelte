@@ -1,7 +1,9 @@
 <script lang="ts">
+  import { Copy, Minus, Square, X } from "@lucide/svelte";
   import BatLogo from "../BatLogo.svelte";
   import AboutDialog from "../AboutDialog.svelte";
-  import { t } from "../../i18n";
+  import OpenUrlDialog from "../OpenUrlDialog.svelte";
+  import { direction, t } from "../../i18n";
   import MenuFlyout from "./MenuFlyout.svelte";
   import {
     cycleAudioTrack,
@@ -10,7 +12,12 @@
     prevTrack,
     resetSpeed,
     seekRelative,
+    selectAudioTrack,
+    selectStreamQuality,
+    selectSubtitleTrack,
     setLoopMode,
+    shiftAudioDelay,
+    shiftSubDelay,
     stepFrame,
     stepSpeed,
     stepVolume,
@@ -20,12 +27,26 @@
     togglePlaylist,
     togglePlayPause,
     toggleShuffle,
+    walkChapter,
   } from "../../utils/actions";
   import { clearHistory } from "../../api/history";
   import { chromeHidden, menuOpen, pinChrome } from "../../stores/chrome";
   import { recent } from "../../stores/history";
   import { loopMode, playPaths, playlistOpen, shuffleEnabled } from "../../stores/playlist";
-  import { displayTitle, mediaLoaded, muted } from "../../stores/player";
+  import {
+    chooseScreenshotFolder as pickScreenshotFolder,
+    setLocale as applyLocale,
+    setTheme as applyTheme,
+    settings,
+  } from "../../stores/settings";
+  import {
+    audioTracks,
+    chapters,
+    displayTitle,
+    mediaLoaded,
+    muted,
+    subtitleTracks,
+  } from "../../stores/player";
   import { closeWindow, fullscreen, maximized, minimizeWindow, toggleFullscreen, toggleMaximize } from "../../stores/window";
   import {
     isMediaPath,
@@ -36,6 +57,10 @@
   } from "../../utils/media";
   import { buildMenus, type MenuCallbacks, type MenuDefinition, type MenuEntry } from "./menus";
 
+  /** Widest flyout (min-width 252px plus padding), used to decide the flip
+   * before the flyout exists; measuring would require rendering it first. */
+  const MENU_FLYOUT_WIDTH = 260;
+
   /** Id of the open flyout; false when the menubar is closed. */
   let openMenu = $state<string | false>(false);
   /** The open flyout is right-anchored (would otherwise overflow the edge). */
@@ -43,6 +68,7 @@
   let barEl = $state<HTMLElement | null>(null);
   let paneEl = $state<HTMLDivElement | null>(null);
   let aboutOpen = $state(false);
+  let openUrlOpen = $state(false);
 
   const menus: MenuDefinition[] = $derived.by(() =>
     buildMenus(
@@ -54,6 +80,12 @@
         shuffle: $shuffleEnabled,
         playlistOpen: $playlistOpen,
         recentFiles: $recent,
+        theme: $settings?.ux.theme ?? "dark",
+        locale: $settings?.ux.locale ?? "en",
+        streamQuality: $settings?.playback.streamQuality ?? "auto",
+        audioTracks: $audioTracks,
+        subtitleTracks: $subtitleTracks,
+        chapters: $chapters,
       },
       menuCallbacks(),
     ),
@@ -64,6 +96,9 @@
       openFile: () => void pickAndOpenMedia(),
       // Queues media files from a whole folder, replaced like any open.
       openFolder: () => void pickAndOpenFolder(),
+      // Network streaming: the dialog hands back a validated URL which queues
+      // like any open — mpv streams it, YouTube links ride its ytdl hook.
+      openUrl: () => void (openUrlOpen = true),
       // Open Recent queues replace like a fresh open; subtitles attach.
       openRecent: (path) => void (isMediaPath(path) ? playPaths([path]) : openMediaPath(path)),
       clearRecent: () => void clearHistory(),
@@ -87,6 +122,15 @@
       snapshot: () => void takeSnapshot(),
       cycleSubtitle: () => void cycleSubtitleTrack(),
       attachSubtitle: () => void pickAndAttachSubtitle(),
+      selectAudio: (id) => void selectAudioTrack(id),
+      selectSubtitle: (id) => void selectSubtitleTrack(id),
+      changeSubDelay: (delta) => void shiftSubDelay(delta),
+      changeAudioDelay: (delta) => void shiftAudioDelay(delta),
+      jumpChapter: (index) => void walkChapter(index),
+      setStreamQuality: (quality) => void selectStreamQuality(quality),
+      setTheme: (theme) => applyTheme(theme),
+      setLocale: (locale) => applyLocale(locale),
+      chooseScreenshotFolder: () => void pickScreenshotFolder(),
       about: () => (aboutOpen = true),
     };
   }
@@ -102,10 +146,10 @@
       return;
     }
     const button = menuButtonFor(id);
-    // Small windows: a left-anchored flyout under the last menus (Subtitle,
-    // Help) would overflow the right edge, so anchor those from the right.
-    slotFlipped =
-      button !== null && button.getBoundingClientRect().right + 260 > window.innerWidth;
+    // Small windows: a flyout under the menus near the inline end (Subtitle,
+    // Help in LTR) would overflow that edge, so anchor those from the
+    // opposite one. Mirrored under RTL, where flyouts grow the other way.
+    slotFlipped = button !== null && overflowsInlineEnd(button);
     openMenu = id;
     menuOpen.set(id);
     pinChrome(true);
@@ -195,6 +239,18 @@
     }
   }
 
+  /**
+   * True when a flyout under `button` would leave the viewport. Both branches
+   * measure the edge the flyout starts from — the button's left side in LTR,
+   * its right side in RTL — because the panel extends toward the inline end.
+   */
+  function overflowsInlineEnd(button: HTMLButtonElement): boolean {
+    const rect = button.getBoundingClientRect();
+    return direction() === "rtl"
+      ? rect.left - MENU_FLYOUT_WIDTH < 0
+      : rect.right + MENU_FLYOUT_WIDTH > window.innerWidth;
+  }
+
   function menuButtonFor(id: string): HTMLButtonElement | null {
     return (
       barEl?.querySelector<HTMLButtonElement>(
@@ -261,13 +317,10 @@
           {menu.label}
         </button>
         {#if openMenu === menu.id}
-          <div
-            class="flyout-slot"
-            class:flipped={slotFlipped}
-            bind:this={paneEl}
-          >
+          <div class="flyout-slot" bind:this={paneEl}>
             <MenuFlyout
               entries={menu.items}
+              align={slotFlipped ? "end" : "start"}
               onpick={pick}
               onkeydown={onFlyoutKeydown}
             />
@@ -289,7 +342,7 @@
       aria-label={t("topBar.minimize")}
       onclick={minimizeWindow}
     >
-      <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M1.5 6h9" /></svg>
+      <Minus size={14} strokeWidth={1.6} />
     </button>
     <button
       class="control"
@@ -298,14 +351,11 @@
       aria-label={$maximized ? t("topBar.restore") : t("topBar.maximize")}
       onclick={toggleMaximize}
     >
-      <svg viewBox="0 0 12 12" aria-hidden="true">
-        {#if $maximized}
-          <path d="M2 4.5h5.5v5.5H2z" />
-          <path d="M4.5 2H9v4" />
-        {:else}
-          <path d="M2 2h8v8H2z" />
-        {/if}
-      </svg>
+      {#if $maximized}
+        <Copy size={12} strokeWidth={1.6} />
+      {:else}
+        <Square size={12} strokeWidth={1.6} />
+      {/if}
     </button>
     <button
       class="control close"
@@ -314,14 +364,23 @@
       aria-label={t("topBar.close")}
       onclick={closeWindow}
     >
-      <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 2l8 8M10 2l-8 8" /></svg>
+      <X size={14} strokeWidth={1.7} />
     </button>
   </div>
 </header>
 
 {#if aboutOpen}
-  <AboutDialog onclose={() => (aboutOpen = false)} />
-{/if}
+    <AboutDialog onclose={() => (aboutOpen = false)} />
+  {/if}
+  {#if openUrlOpen}
+    <OpenUrlDialog
+      onclose={() => (openUrlOpen = false)}
+      onplay={(urls) => {
+        openUrlOpen = false;
+        playPaths(urls);
+      }}
+    />
+  {/if}
 
 <style>
   .top-bar {
@@ -333,9 +392,9 @@
     display: flex;
     align-items: center;
     gap: 2px;
-    padding-left: 10px;
+    padding-inline-start: 10px;
     z-index: 30;
-    background: linear-gradient(to bottom, rgba(6, 6, 8, 0.94), rgba(10, 10, 13, 0.88));
+    background: var(--bar-fade);
     border-bottom: 1px solid var(--border);
     backdrop-filter: blur(16px);
     color: var(--text-dim);
@@ -354,14 +413,14 @@
 
   /* Same as the control bar: over live video in fullscreen, stay glassy. */
   .top-bar.fullscreen {
-    background: linear-gradient(to bottom, rgba(6, 6, 8, 0.72), rgba(10, 10, 13, 0.4));
+    background: var(--bar-fade-soft);
     backdrop-filter: blur(8px);
   }
 
   .logo {
     display: inline-flex;
     align-items: center;
-    padding: 0 8px 0 0;
+    padding-inline-end: 8px;
     cursor: default;
   }
 
@@ -378,16 +437,17 @@
     height: 100%;
   }
 
+  /*
+   * Spans the button exactly, so the flyout inside can hang from either of
+   * the button's edges (`align` on MenuFlyout) — that is what keeps a menu
+   * near the viewport edge on screen in a narrow window. Zero content height,
+   * so it never intercepts a click.
+   */
   .flyout-slot {
     position: absolute;
     top: 100%;
-    left: 0;
-  }
-
-  /* Small windows: anchor right instead of overflowing the edge. */
-  .flyout-slot.flipped {
-    left: auto;
-    right: 0;
+    inset-inline-start: 0;
+    inset-inline-end: 0;
   }
 
   .menu-btn {
@@ -402,7 +462,7 @@
 
   .menu-btn:hover,
   .menu-btn.armed {
-    background: rgba(255, 255, 255, 0.08);
+    background: var(--hover);
     color: var(--text);
   }
 
@@ -412,13 +472,13 @@
   }
 
   .window-title {
-    position: absolute;
-    left: 50%;
-    transform: translateX(-50%);
-    max-width: 40%;
+    flex: 1;
+    min-width: 0;
+    padding: 0 14px;
     font-size: 12.5px;
     letter-spacing: 0.01em;
     color: var(--text-dim);
+    text-align: center;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -433,11 +493,17 @@
     }
   }
 
+  /*
+   * Window controls stay on the trailing edge, so they mirror with the UI:
+   * Windows itself puts them on the left in Arabic, and these are the same
+   * three buttons in the same order (close ends up outermost). Decision
+   * recorded here because it is a choice, not a CSS accident.
+   */
   .window-controls {
     display: flex;
     align-items: stretch;
     height: 100%;
-    margin-left: auto;
+    margin-inline-start: auto;
     flex: none;
   }
 
@@ -452,17 +518,8 @@
     cursor: pointer;
   }
 
-  .control svg {
-    width: 12px;
-    height: 12px;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1;
-    stroke-linecap: round;
-  }
-
   .control:hover {
-    background: rgba(255, 255, 255, 0.08);
+    background: var(--hover);
     color: var(--text);
   }
 

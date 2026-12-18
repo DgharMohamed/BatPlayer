@@ -1,10 +1,12 @@
 <script lang="ts">
+  import { LoaderCircle } from "@lucide/svelte";
   import { expoOut } from "svelte/easing";
   import { fly } from "svelte/transition";
 
   import { t } from "../i18n";
   import { loading, loadingName } from "../stores/player";
   import { stopPlayback } from "../utils/actions";
+  import { motionEnter } from "../utils/motion";
 
   /** Quick loads never flash the plate: it only appears after this delay. */
   const APPEAR_AFTER_MS = 150;
@@ -35,13 +37,16 @@
   <div class="loading-layer">
     <div
       class="loading-plate"
-      transition:fly={{
+      use:motionEnter={{ y: 8, scale: 0.96, duration: 0.2 }}
+      out:fly={{
         y: reducedMotion.matches ? 0 : 6,
-        duration: 180,
+        duration: 140,
         easing: expoOut,
       }}
     >
-      <span class="spinner" aria-hidden="true"></span>
+      <span class="spinner" aria-hidden="true">
+        <LoaderCircle size={18} strokeWidth={2.2} />
+      </span>
       <span class="file-name" role="status">{$loadingName || t("loading.title")}</span>
       <button
         class="cancel"
@@ -78,17 +83,16 @@
     border: 1px solid var(--border);
     border-radius: var(--radius-md);
     background: var(--bg-elevated);
-    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+    box-shadow: var(--shadow-md);
     pointer-events: auto;
   }
 
   .spinner {
     flex: none;
-    width: 18px;
-    height: 18px;
-    border: 2px solid rgba(255, 255, 255, 0.14);
-    border-top-color: var(--accent);
-    border-radius: 50%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--accent);
     animation: spinner-spin 0.9s linear infinite;
   }
 
@@ -133,8 +137,8 @@
   }
 
   .cancel:hover:enabled {
-    background: rgba(255, 255, 255, 0.07);
-    border-color: rgba(255, 255, 255, 0.16);
+    background: var(--hover);
+    border-color: var(--border-strong);
     color: var(--text);
   }
 

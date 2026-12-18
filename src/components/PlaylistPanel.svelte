@@ -1,12 +1,29 @@
 <script lang="ts">
+  import {
+    GripVertical,
+    Link2,
+    Play,
+    Plus,
+    Repeat,
+    Repeat1,
+    Search,
+    Shuffle,
+    Trash2,
+    X,
+  } from "@lucide/svelte";
   import { onMount } from "svelte";
   import { expoOut } from "svelte/easing";
-  import { fly } from "svelte/transition";
+  import { flip } from "svelte/animate";
+  import { fade, fly } from "svelte/transition";
+  import { openUrlDialogOpen } from "../stores/chrome";
+  import { motionPop } from "../utils/motion";
+  import { pickAndOpenMedia } from "../utils/media";
 
-  import { t } from "../i18n";
+  import { direction, t } from "../i18n";
   import {
     clearPlaylist,
     loopMode,
+    moveItem,
     playAt,
     playlistIndex,
     playlistDockWidth,
@@ -19,10 +36,66 @@
 
   /** Feedback still arrives, just without travel, when motion is reduced. */
   const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+  /** The drawer slides in from the edge it is docked to. */
+  const slideFrom = $derived(direction() === "rtl" ? -300 : 300);
+
+  /*
+   * Row-surgery budget: FLIP measures every row's rect, so a queue under
+   * the cap settles through the animation while anything bigger — or under
+   * reduced motion — removes instantly. A 5000-row restore or clear must
+   * never pay a per-frame measuring stall for a effect nobody would see.
+   */
+  const ROW_ANIMATION_CAP = 300;
+  const rowFlipMs = $derived(
+    reducedMotion.matches || $playlistItems.length > ROW_ANIMATION_CAP ? 0 : 220,
+  );
+  const rowOutMs = $derived(reducedMotion.matches ? 100 : 120);
+
   let resizing = $state(false);
   let controlBarHeight = $state(72);
   let dragStartX = 0;
   let dragStartWidth = 320;
+  /** Quick search filter for the playlist queue. */
+  let filterQuery = $state("");
+  /** Drag-and-drop reorder state. */
+  let draggingIndex = $state<number | null>(null);
+  let dropTargetIndex = $state<number | null>(null);
+
+  const visibleItems = $derived.by(() => {
+    const query = filterQuery.trim().toLowerCase();
+    return $playlistItems
+      .map((item, index) => ({ item, index }))
+      .filter(({ item }) => !query || item.name.toLowerCase().includes(query));
+  });
+
+  function onRowDragStart(event: DragEvent, index: number): void {
+    if (filterQuery.trim() !== "") return;
+    draggingIndex = index;
+    if (event.dataTransfer) {
+      event.dataTransfer.effectAllowed = "move";
+      event.dataTransfer.setData("text/plain", String(index));
+    }
+  }
+
+  function onRowDragOver(event: DragEvent, index: number): void {
+    if (draggingIndex === null || draggingIndex === index) return;
+    event.preventDefault();
+    dropTargetIndex = index;
+  }
+
+  function onRowDrop(event: DragEvent, index: number): void {
+    event.preventDefault();
+    if (draggingIndex !== null && draggingIndex !== index) {
+      moveItem(draggingIndex, index);
+    }
+    draggingIndex = null;
+    dropTargetIndex = null;
+  }
+
+  function onRowDragEnd(): void {
+    draggingIndex = null;
+    dropTargetIndex = null;
+  }
 
   function clampDockWidth(width: number): number {
     const maxWidth = Math.min(560, Math.max(240, window.innerWidth - 320));
@@ -39,7 +112,10 @@
 
   function onResizeMove(event: PointerEvent): void {
     if (!resizing) return;
-    playlistDockWidth.set(clampDockWidth(dragStartWidth + dragStartX - event.clientX));
+    const delta = direction() === "rtl"
+      ? event.clientX - dragStartX
+      : dragStartX - event.clientX;
+    playlistDockWidth.set(clampDockWidth(dragStartWidth + delta));
   }
 
   function onResizeEnd(event: PointerEvent): void {
@@ -53,8 +129,11 @@
   function onResizeKeydown(event: KeyboardEvent): void {
     if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
     event.preventDefault();
-    const direction = event.key === "ArrowLeft" ? 1 : -1;
-    playlistDockWidth.update((width) => clampDockWidth(width + direction * 16));
+    // The grip is the panel's video-facing edge, so the arrow moves that edge
+    // and the panel follows: widening it in LTR, shrinking it in RTL.
+    const towardsStart = event.key === "ArrowLeft" ? 1 : -1;
+    const step = direction() === "rtl" ? -towardsStart : towardsStart;
+    playlistDockWidth.update((width) => clampDockWidth(width + step * 16));
   }
 
   onMount(() => {
@@ -88,7 +167,7 @@
     style:width="{$playlistDockWidth}px"
     style:bottom="{controlBarHeight}px"
     transition:fly={{
-      x: reducedMotion.matches ? 0 : 300,
+      x: reducedMotion.matches ? 0 : slideFrom,
       duration: reducedMotion.matches ? 140 : 200,
       easing: expoOut,
     }}
@@ -109,22 +188,45 @@
       onkeydown={onResizeKeydown}
     ></div>
     <header class="head">
-      <h2>{t("playlist.title")}</h2>
+      <div class="head-title-row">
+        <h2>{t("playlist.title")}</h2>
+        <div class="head-add">
+          <button
+            class="chip icon-chip"
+            type="button"
+            title={t("playlist.addFile")}
+            aria-label={t("playlist.addFile")}
+            use:motionPop
+            onclick={() => void pickAndOpenMedia()}
+          >
+            <Plus size={13} strokeWidth={2} />
+          </button>
+          <button
+            class="chip icon-chip"
+            type="button"
+            title={t("playlist.addUrl")}
+            aria-label={t("playlist.addUrl")}
+            use:motionPop
+            onclick={() => openUrlDialogOpen.set(true)}
+          >
+            <Link2 size={13} strokeWidth={2} />
+          </button>
+        </div>
+      </div>
       <div class="head-actions">
         <button
           class="chip"
           class:armed={$loopMode !== "off"}
           type="button"
           title={`${t($loopMode === "one" ? "menu.repeatCurrent" : "menu.loopPlaylist")} (L)`}
+          use:motionPop
           onclick={() => void cycleLoop()}
         >
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            {#if $loopMode === "one"}
-              <path d="M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4zM13 9H9v1.5h2.5V15H12V9h1z" />
-            {:else}
-              <path d="M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4z" />
-            {/if}
-          </svg>
+          {#if $loopMode === "one"}
+            <Repeat1 size={13} strokeWidth={2} />
+          {:else}
+            <Repeat size={13} strokeWidth={2} />
+          {/if}
           {t($loopMode === "one" ? "menu.repeatCurrent" : "menu.loopPlaylist")}
         </button>
         <button
@@ -132,11 +234,10 @@
           class:armed={$shuffleEnabled}
           type="button"
           title={`${t("playlist.shuffle")} (R)`}
+          use:motionPop
           onclick={() => void toggleShuffle()}
         >
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M18 14l4 4-4 4M18 2l4 4-4 4M2 18h1.5a3 3 0 0 0 2.4-1.2l9.2-12.6A3 3 0 0 1 17.5 3H22M2 6h1.5a3 3 0 0 1 2.4 1.2l9.2 12.6a3 3 0 0 0 2.4 1.2H22" />
-          </svg>
+          <Shuffle size={13} strokeWidth={2} />
           {t("playlist.shuffle")}
         </button>
         {#if $playlistItems.length > 0}
@@ -144,23 +245,62 @@
             class="chip"
             type="button"
             title={t("playlist.clear")}
+            use:motionPop
             onclick={clearPlaylist}
           >
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M6 19a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z" />
-            </svg>
+            <Trash2 size={13} strokeWidth={2} />
             {t("playlist.clear")}
           </button>
         {/if}
       </div>
     </header>
 
+    {#if $playlistItems.length > 0}
+      <div class="search-wrap">
+        <Search size={13} strokeWidth={2} />
+        <input
+          class="search-input"
+          type="text"
+          spellcheck="false"
+          placeholder={t("playlist.search")}
+          bind:value={filterQuery}
+        />
+        {#if filterQuery !== ""}
+          <button
+            class="search-clear"
+            type="button"
+            aria-label={t("playlist.clear")}
+            onclick={() => (filterQuery = "")}
+          >
+            <X size={12} strokeWidth={2} />
+          </button>
+        {/if}
+      </div>
+    {/if}
+
     {#if $playlistItems.length === 0}
       <p class="empty">{t("playlist.empty")}</p>
+    {:else if visibleItems.length === 0}
+      <p class="empty">{t("playlist.noMatches")}</p>
     {:else}
       <ol class="queue" role="listbox" aria-label={t("playlist.title")}>
-        {#each $playlistItems as item, index (item.path)}
-          <li>
+        {#each visibleItems as { item, index } (item.path)}
+          <li
+            class:dragging={draggingIndex === index}
+            class:drop-target={dropTargetIndex === index}
+            draggable={filterQuery.trim() === ""}
+            ondragstart={(event) => onRowDragStart(event, index)}
+            ondragover={(event) => onRowDragOver(event, index)}
+            ondrop={(event) => onRowDrop(event, index)}
+            ondragend={onRowDragEnd}
+            animate:flip={{ duration: rowFlipMs, easing: expoOut }}
+            out:fade={{ duration: rowOutMs }}
+          >
+            {#if filterQuery.trim() === ""}
+              <span class="drag-handle" aria-hidden="true">
+                <GripVertical size={12} strokeWidth={1.8} />
+              </span>
+            {/if}
             <button
               class="row"
               class:current={index === $playlistIndex}
@@ -170,7 +310,13 @@
               title={item.path}
               onclick={() => void playAt(index)}
             >
-              <span class="order">{index === $playlistIndex ? "▶" : index + 1}</span>
+              <span class="order">
+                {#if index === $playlistIndex}
+                  <Play size={10} fill="currentColor" strokeWidth={2} />
+                {:else}
+                  {index + 1}
+                {/if}
+              </span>
               <span class="name">{item.name}</span>
             </button>
             <button
@@ -178,9 +324,10 @@
               type="button"
               title={t("playlist.remove")}
               aria-label={`${t("playlist.remove")}: ${item.name}`}
+              use:motionPop
               onclick={() => removeAt(index)}
             >
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 6.4 17.6 5 12 10.6 6.4 5 5 6.4 10.6 12 5 17.6 6.4 19 12 13.4 17.6 19 19 17.6 13.4 12z" /></svg>
+              <X size={13} strokeWidth={2} />
             </button>
           </li>
         {/each}
@@ -190,27 +337,31 @@
 {/if}
 
 <style>
+  /* Docked to the trailing edge (left in Arabic). The dock width and
+     `set_playlist_dock` are width-based and symmetric, so the video area
+     clears the same amount either way. */
   .playlist-panel {
     position: fixed;
     top: 40px;
-    right: 0;
+    inset-inline-end: 0;
     bottom: 72px;
     width: 320px;
     display: flex;
     flex-direction: column;
-    border-left: 1px solid var(--border);
-    background: #0b0c10;
+    border-inline-start: 1px solid var(--border);
+    background: var(--panel-sunken);
     /* The playback bar sits above the dock and remains fully interactive. */
     z-index: 19;
     overflow: hidden;
   }
 
+  /* Inner edge of the drawer, whichever side it is docked to. */
   .resize-grip {
     position: absolute;
     z-index: 2;
     top: 0;
     bottom: 0;
-    left: 0;
+    inset-inline-start: 0;
     width: 10px;
     cursor: col-resize;
     touch-action: none;
@@ -220,7 +371,7 @@
     position: absolute;
     top: 0;
     bottom: 0;
-    left: 3px;
+    inset-inline-start: 3px;
     width: 2px;
     background: transparent;
     content: "";
@@ -251,6 +402,23 @@
     color: var(--text);
   }
 
+  .head-title-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .head-add {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+
+  .icon-chip {
+    padding: 5px 7px;
+  }
+
   .head-actions {
     display: flex;
     align-items: center;
@@ -266,7 +434,7 @@
     padding: 5px 9px;
     border: 1px solid var(--border);
     border-radius: var(--radius-sm);
-    background: #111319;
+    background: var(--panel);
     color: var(--text-dim);
     font-size: 12px;
     cursor: pointer;
@@ -275,18 +443,10 @@
       border-color var(--transition-fast);
   }
 
-  .chip svg {
+  .chip :global(svg) {
     width: 13px;
     height: 13px;
-    fill: currentColor;
-  }
-
-  .chip.shuffle-chip svg {
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.8;
-    stroke-linecap: round;
-    stroke-linejoin: round;
+    flex: none;
   }
 
   .chip:hover {
@@ -295,7 +455,7 @@
 
   .chip.armed {
     color: var(--accent);
-    border-color: rgba(255, 212, 0, 0.5);
+    border-color: color-mix(in srgb, var(--accent) 50%, transparent);
   }
 
   .chip:focus-visible {
@@ -335,15 +495,15 @@
     padding: 8px 10px;
     border: 1px solid transparent;
     border-radius: var(--radius-sm);
-    background: #101116;
+    background: var(--row);
     color: var(--text);
     font-size: 13px;
-    text-align: left;
+    text-align: start;
     cursor: pointer;
   }
 
   .row:hover {
-    background: #181a21;
+    background: var(--row-hover);
     border-color: var(--border);
   }
 
@@ -363,8 +523,8 @@
 
   .row.current {
     color: var(--accent);
-    border-color: rgba(255, 212, 0, 0.24);
-    background: rgba(255, 212, 0, 0.08);
+    border-color: color-mix(in srgb, var(--accent) 24%, transparent);
+    background: color-mix(in srgb, var(--accent) 8%, transparent);
   }
 
   .row.current .order {
@@ -405,13 +565,83 @@
 
   .remove:hover {
     color: var(--danger);
-    background: rgba(255, 92, 92, 0.12);
+    background: var(--danger-soft);
   }
 
-  .remove svg {
-    width: 12px;
-    height: 12px;
-    fill: currentColor;
+  .remove :global(svg) {
+    width: 13px;
+    height: 13px;
+    flex: none;
+  }
+
+  .search-wrap {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    margin: 8px 10px 4px;
+    padding: 5px 8px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--row);
+    color: var(--text-dim);
+  }
+
+  .search-wrap:focus-within {
+    border-color: var(--accent-soft);
+  }
+
+  .search-input {
+    flex: 1;
+    min-width: 0;
+    border: 0;
+    background: transparent;
+    color: var(--text);
+    font: inherit;
+    font-size: 12px;
+    outline: none;
+  }
+
+  .search-input::placeholder {
+    color: var(--text-faint);
+  }
+
+  .search-clear {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 2px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-dim);
+    cursor: pointer;
+  }
+
+  .search-clear:hover {
+    color: var(--text);
+    background: var(--hover);
+  }
+
+  .drag-handle {
+    display: inline-flex;
+    align-items: center;
+    padding-inline-start: 4px;
+    color: var(--text-faint);
+    cursor: grab;
+    opacity: 0;
+    transition: opacity var(--transition-fast);
+  }
+
+  .queue li:hover .drag-handle {
+    opacity: 0.7;
+  }
+
+  .queue li.dragging {
+    opacity: 0.45;
+  }
+
+  .queue li.drop-target {
+    box-shadow: inset 0 2px 0 var(--accent);
   }
 
   /* Reduced motion: the drawer still appears and vanishes, just in place. */

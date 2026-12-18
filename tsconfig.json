@@ -3,6 +3,10 @@
     "target": "ES2022",
     "module": "ESNext",
     "moduleResolution": "bundler",
+    // The i18n runes module is imported as "./locale.svelte.ts": Vite compiles
+    // it as a runes module under that exact name and does not guess the
+    // extension, so the import has to spell it out.
+    "allowImportingTsExtensions": true,
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "types": ["vite/client", "node"],
     "strict": true,

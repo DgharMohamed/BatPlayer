@@ -1,3 +1,14 @@
+/**
+ * Time and speed formatting.
+ *
+ * Digits stay Latin (ASCII) in every locale, Arabic included: media players
+ * conventionally keep the time readout in Latin numerals, the label sits
+ * beside a Latin-numeral volume percentage and a Latin "1.5×" speed
+ * elsewhere on the same bar, and avoiding `Intl.NumberFormat` here keeps the
+ * label, the OSD and the seek tooltip on one code path with no per-render
+ * formatter allocation.
+ */
+
 /** Format seconds as m:ss, or h:mm:ss for media an hour or longer. */
 export function formatTime(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds <= 0) {

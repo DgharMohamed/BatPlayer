@@ -13,15 +13,15 @@ use std::{
 };
 
 use windows::Win32::Foundation::{
-    COLORREF, ERROR_CLASS_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, POINTS,
-    RECT, WPARAM,
+    COLORREF, ERROR_CLASS_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, RECT,
+    WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{
     CombineRgn, CreateRectRgn, CreateSolidBrush, HBRUSH, RGN_DIFF, SetWindowRgn,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
-use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, FindWindowExW, GWL_STYLE,
     GetClientRect, GetParent, GetWindowLongPtrW, GetWindowRect, HCURSOR, HICON, HTBOTTOM,
@@ -361,12 +361,16 @@ unsafe fn create_ring(parent_id: isize) -> Result<(), Error> {
         let data = Box::into_raw(Box::new(RingParentData {
             child: child.0 as isize,
         }));
-        let _ = SetWindowSubclass(
+        if !SetWindowSubclass(
             parent,
             Some(parent_wnd_proc),
             (WM_USER + 1) as usize,
             data as usize,
-        );
+        )
+        .as_bool()
+        {
+            drop(Box::from_raw(data));
+        }
 
         Ok(())
     }
@@ -414,7 +418,10 @@ unsafe extern "system" fn parent_wnd_proc(
                     }
                 }
             }
-            WM_NCDESTROY => drop(Box::from_raw(data as *mut RingParentData)),
+            WM_NCDESTROY => {
+                let _ = RemoveWindowSubclass(hwnd, Some(parent_wnd_proc), _id);
+                drop(Box::from_raw(data as *mut RingParentData));
+            }
             _ => {}
         }
 
@@ -438,16 +445,14 @@ unsafe extern "system" fn ring_wnd_proc(
                 if let Some(edge) = edge_at(child, lparam) {
                     // Forward like a native frame-border click so the OS runs
                     // its own modal sizing loop for the parent window.
-                    let points = POINTS {
-                        x: GET_X_LPARAM(lparam),
-                        y: GET_Y_LPARAM(lparam),
-                    };
+                    // `WM_NCLBUTTONDOWN` expects screen coordinates packed by
+                    // value in `lparam` (a POINTS value), never a pointer.
                     if let Ok(parent) = GetParent(child) {
                         let _ = PostMessageW(
                             Some(parent),
                             WM_NCLBUTTONDOWN,
                             WPARAM(edge as _),
-                            LPARAM(&points as *const _ as _),
+                            lparam,
                         );
                     }
                 }

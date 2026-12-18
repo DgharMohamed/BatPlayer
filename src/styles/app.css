@@ -45,3 +45,56 @@ body {
   clip-path: inset(50%);
   white-space: nowrap;
 }
+
+/*
+ * One shared beat for every interaction state in the app. Each component
+ * owns its hover/checked colours, but the *travel* between them is global:
+ * button-adjacent surfaces glide over 140ms in color and opacity only —
+ * never geometry, which is what keeps this legible over live video.
+ *
+ * The list names the stable interactive classes; a new interactive surface
+ * opts in by using one of these labels (or asking for its own entry).
+ */
+.icon-btn,
+.menu-btn,
+.menu-item,
+.control,
+.chip,
+.row,
+.remove,
+.speed-control,
+.speed-value,
+.cancel,
+.mini-exit,
+.player-context-menu button {
+  transition:
+    background-color var(--transition-fast),
+    color var(--transition-fast),
+    border-color var(--transition-fast),
+    opacity var(--transition-fast);
+}
+
+/*
+ * Press feedback is a dim, not a shift: geometry never moves on press, so
+ * the video area stays steady and the feel matches native Windows controls.
+ */
+.icon-btn:active:enabled,
+.control:active:enabled,
+.chip:active:enabled,
+.menu-item:active:enabled,
+.mini-exit:active:enabled,
+.cancel:active:enabled,
+.player-context-menu button:active:enabled {
+  opacity: 0.78;
+}
+
+/*
+ * Theme switch cross-fade (driven through document.startViewTransition in
+ * stores/settings.ts). The video surface is a native window BELOW this
+ * webview, so the transparent regions keep showing the picture while the
+ * chrome cross-fades.
+ */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 240ms;
+}

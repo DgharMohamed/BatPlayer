@@ -18,6 +18,12 @@ export const menuOpen = writable<string | false>(false);
 /** True when the bars are slid out of view. */
 export const chromeHidden = writable(false);
 
+/** Shared trigger for opening the Open URL dialog from Idle Stage or Playlist. */
+export const openUrlDialogOpen = writable(false);
+
+/** Shared trigger for opening the unified Settings & Controls dialog. */
+export const settingsDialogOpen = writable(false);
+
 let hideTimer: ReturnType<typeof setTimeout> | undefined;
 let pinned = false;
 let focusPinned = false;

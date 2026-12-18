@@ -16,6 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use crate::open_with::is_network_url;
 use crate::storage::write_and_swap;
 
 /// Entries beyond this count fall off the list entirely; the File menu
@@ -129,12 +130,23 @@ impl History {
         self.save(&entries);
     }
 
-    /// The recent list, newest first, pruned of files that no longer exist
-    /// on disk. The prune is persisted so dead entries do not linger.
+    /// The recent list, newest first, pruned of local files that no longer
+    /// exist on disk (network URLs are kept without filesystem checks).
+    /// Filesystem probing happens outside the mutex so slow/disconnected
+    /// drives never block other history callers.
     pub fn recent(&self) -> Vec<RecentEntry> {
+        let snapshot = self.lock().clone();
+        let dead: std::collections::HashSet<String> = snapshot
+            .iter()
+            .filter(|entry| !is_network_url(&entry.path) && !Path::new(&entry.path).exists())
+            .map(|entry| entry.path.clone())
+            .collect();
+        if dead.is_empty() {
+            return snapshot;
+        }
         let mut entries = self.lock();
         let before = entries.len();
-        entries.retain(|entry| Path::new(&entry.path).exists());
+        entries.retain(|entry| !dead.contains(&entry.path));
         if entries.len() != before {
             self.save(&entries);
         }

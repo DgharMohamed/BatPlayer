@@ -6,12 +6,14 @@ use tauri::{Emitter, Manager, State};
 use crate::history::{History, RecentEntry};
 use crate::media_scan::{MediaResolve, expand_inputs};
 use crate::platform::VideoSurface;
-use crate::player::{Player, PlayerError, TrackInfo};
+use crate::player::{ChapterEntry, Player, PlayerError, TrackEntry, TrackInfo};
+use crate::playlist::{Playlist, PlaylistDoc};
 use crate::settings::{Settings, SettingsDoc, SettingsPatch};
 
 type PlayerResult = Result<(), String>;
 type TrackResult = Result<TrackInfo, String>;
 type ScreenshotResult = Result<String, String>;
+type OffsetResult = Result<f64, String>;
 
 /// Reserves space for the right-side playlist so it never covers the video.
 #[tauri::command]
@@ -35,7 +37,8 @@ pub fn set_playlist_dock(
 /// paths or arbitrary schemes from the webview.
 #[tauri::command]
 pub fn open_external(url: String) -> Result<(), String> {
-    if !(url.starts_with("http://") || url.starts_with("https://")) {
+    let lower = url.to_ascii_lowercase();
+    if !(lower.starts_with("http://") || lower.starts_with("https://")) {
         return Err(format!("refusing to open non-http(s) url: {url}"));
     }
 
@@ -53,6 +56,117 @@ pub fn open_external(url: String) -> Result<(), String> {
     match spawned {
         Ok(_) => Ok(()),
         Err(err) => Err(format!("failed to open url: {err}")),
+    }
+}
+
+/// Checks whether `yt-dlp` is available on `PATH` and returns its version
+/// string when found. Used by the Open URL dialog and network error hints.
+#[tauri::command]
+pub fn check_ytdlp() -> Option<String> {
+    let mut cmd = std::process::Command::new("yt-dlp");
+    cmd.arg("--version")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output = cmd.output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let version = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    (!version.is_empty()).then_some(version)
+}
+
+/// Reads plain Unicode text directly from the OS clipboard without triggering
+/// WebView2's browser clipboard permission prompt.
+#[tauri::command]
+pub fn read_clipboard_text() -> Option<String> {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::Foundation::HGLOBAL;
+        use windows::Win32::System::DataExchange::{
+            CloseClipboard, GetClipboardData, OpenClipboard,
+        };
+        use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
+
+        const CF_UNICODETEXT: u32 = 13;
+        unsafe {
+            if OpenClipboard(None).is_err() {
+                return None;
+            }
+            let result = (|| {
+                let handle = GetClipboardData(CF_UNICODETEXT).ok()?;
+                let ptr = GlobalLock(HGLOBAL(handle.0)) as *const u16;
+                if ptr.is_null() {
+                    return None;
+                }
+                let mut len = 0usize;
+                while *ptr.add(len) != 0 {
+                    len += 1;
+                }
+                let slice = std::slice::from_raw_parts(ptr, len);
+                let text = String::from_utf16_lossy(slice);
+                let _ = GlobalUnlock(HGLOBAL(handle.0));
+                Some(text)
+            })();
+            let _ = CloseClipboard();
+            result
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        None
+    }
+}
+
+/// Writes plain Unicode text directly to the OS clipboard without triggering
+/// WebView2's browser clipboard permission prompt.
+#[tauri::command]
+pub fn write_clipboard_text(text: String) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::Foundation::{GlobalFree, HANDLE};
+        use windows::Win32::System::DataExchange::{
+            CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+        };
+        use windows::Win32::System::Memory::{
+            GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock,
+        };
+
+        const CF_UNICODETEXT: u32 = 13;
+        let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+        let bytes = wide.len() * std::mem::size_of::<u16>();
+
+        unsafe {
+            OpenClipboard(None).map_err(|err| err.to_string())?;
+            let result = (|| {
+                EmptyClipboard().map_err(|err| err.to_string())?;
+                let mem = GlobalAlloc(GMEM_MOVEABLE, bytes).map_err(|err| err.to_string())?;
+                let dst = GlobalLock(mem) as *mut u16;
+                if dst.is_null() {
+                    let _ = GlobalFree(Some(mem));
+                    return Err("GlobalLock returned null".to_string());
+                }
+                std::ptr::copy_nonoverlapping(wide.as_ptr(), dst, wide.len());
+                let _ = GlobalUnlock(mem);
+                if SetClipboardData(CF_UNICODETEXT, Some(HANDLE(mem.0))).is_err() {
+                    let _ = GlobalFree(Some(mem));
+                    return Err("SetClipboardData failed".to_string());
+                }
+                Ok(())
+            })();
+            let _ = CloseClipboard();
+            result
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = text;
+        Err("clipboard not implemented on this platform".to_string())
     }
 }
 
@@ -167,6 +281,21 @@ pub fn set_settings(patch: SettingsPatch, settings: State<'_, Settings>) {
     settings.patch(patch);
 }
 
+/// The persisted queue document, the boot pull the webview makes once. The
+/// webview owns the mutations; this command is the read side only.
+#[tauri::command]
+pub fn get_playlist(playlist: State<'_, Playlist>) -> PlaylistDoc {
+    playlist.document()
+}
+
+/// Replaces the stored queue with the webview's snapshot. The webview owns
+/// the queue mutations and writes the whole document back after each one;
+/// dedupe and the debounced disk write live in the `Playlist` state.
+#[tauri::command]
+pub fn save_playlist(doc: PlaylistDoc, playlist: State<'_, Playlist>) {
+    playlist.replace(doc);
+}
+
 #[tauri::command]
 pub fn clear_history(app: tauri::AppHandle, history: State<'_, History>) {
     history.clear();
@@ -176,6 +305,11 @@ pub fn clear_history(app: tauri::AppHandle, history: State<'_, History>) {
 #[tauri::command]
 pub fn play_pause(player: State<'_, Player>) -> PlayerResult {
     player.play_pause().map_err(map)
+}
+
+#[tauri::command]
+pub fn set_paused(paused: bool, player: State<'_, Player>) -> PlayerResult {
+    player.set_paused(paused).map_err(map)
 }
 
 #[tauri::command]
@@ -228,6 +362,21 @@ pub fn set_speed(
     Ok(())
 }
 
+/// Applies a network-stream quality cap to the player and persists it, the
+/// same write-through shape `set_speed` uses. Changing it cannot re-open a
+/// running stream from here — the frontend does that, so the queue, loading
+/// plate and resume point stay in charge of the reopen.
+#[tauri::command]
+pub fn set_stream_quality(
+    quality: String,
+    player: State<'_, Player>,
+    settings: State<'_, Settings>,
+) -> PlayerResult {
+    player.set_stream_quality(&quality).map_err(map)?;
+    settings.set_stream_quality(&quality);
+    Ok(())
+}
+
 #[tauri::command]
 pub fn cycle_audio(player: State<'_, Player>) -> TrackResult {
     player.cycle_audio().map_err(map)
@@ -243,10 +392,75 @@ pub fn add_subtitle_file(path: String, player: State<'_, Player>) -> PlayerResul
     player.add_subtitle_file(&path).map_err(map)
 }
 
+/// The selectable audio and subtitle tracks of the loaded file, the pull
+/// behind the Audio/Subtitle menu rows. Video tracks are deliberately not
+/// produced (see `TrackEntry`). An empty list means the file carries none
+/// of the kind.
+#[tauri::command]
+pub fn track_list(player: State<'_, Player>) -> Vec<TrackEntry> {
+    player.track_list()
+}
+
+/// The chapters of the loaded file in file order; empty when it has none.
+#[tauri::command]
+pub fn chapter_list(player: State<'_, Player>) -> Vec<ChapterEntry> {
+    player.chapter_list()
+}
+
+/// Selects an audio track by its mpv id, or `None` switches the audio off.
+#[tauri::command]
+pub fn set_audio_track(id: Option<u32>, player: State<'_, Player>) -> PlayerResult {
+    player.select_audio(id).map_err(map)
+}
+
+/// Selects a subtitle track by its mpv id, or `None` switches subs off.
+#[tauri::command]
+pub fn set_subtitle_track(id: Option<u32>, player: State<'_, Player>) -> PlayerResult {
+    player.select_subtitle(id).map_err(map)
+}
+
+/// Shifts subtitle timing by `delta` seconds, resolving with the new
+/// offset so the OSD can name it.
+#[tauri::command]
+pub fn change_sub_delay(delta: f64, player: State<'_, Player>) -> OffsetResult {
+    player.change_sub_delay(delta).map_err(map)
+}
+
+/// Shifts audio timing the same way, resolving with the new offset.
+#[tauri::command]
+pub fn change_audio_delay(delta: f64, player: State<'_, Player>) -> OffsetResult {
+    player.change_audio_delay(delta).map_err(map)
+}
+
+/// Jumps to the chapter at its 0-based index (the pull order).
+#[tauri::command]
+pub fn jump_chapter(index: u32, player: State<'_, Player>) -> PlayerResult {
+    player.jump_chapter(index).map_err(map)
+}
+
 /// `direction`: +1 steps one frame forward, -1 one frame backward.
 #[tauri::command]
 pub fn frame_step(direction: i32, player: State<'_, Player>) -> PlayerResult {
     player.frame_step(direction).map_err(map)
+}
+
+/// Applies an allowlisted mpv property (aspect ratio, rotation, picture
+/// controls, subtitle styling, audio filters, or A–B loop bounds).
+#[tauri::command]
+pub fn set_mpv_option(name: String, value: String, player: State<'_, Player>) -> PlayerResult {
+    player.set_mpv_option(&name, &value).map_err(map)
+}
+
+/// Reads a UTF-8 playlist file (`.m3u` / `.m3u8`) from disk.
+#[tauri::command]
+pub fn read_text_file(path: String) -> Result<String, String> {
+    std::fs::read_to_string(&path).map_err(|err| format!("failed to read file: {err}"))
+}
+
+/// Writes a UTF-8 playlist file (`.m3u`) to disk.
+#[tauri::command]
+pub fn write_text_file(path: String, content: String) -> Result<(), String> {
+    std::fs::write(&path, content).map_err(|err| format!("failed to write file: {err}"))
 }
 
 /// Saves a screenshot to the configured folder (`paths.screenshots`) when

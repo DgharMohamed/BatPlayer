@@ -1,19 +1,32 @@
-﻿<script lang="ts">
+<script lang="ts">
+  import { Check } from "@lucide/svelte";
+  import { fade } from "svelte/transition";
+  import { motionEnter } from "../../utils/motion";
+
   import type { MenuEntry } from "./menus";
 
   interface Props {
     entries: MenuEntry[];
+    /**
+     * Which edge of the button the panel hangs from. `end` mirrors the
+     * flyout so a menu near the viewport edge opens inwards instead of off
+     * the screen (`TopBar` measures and picks it).
+     */
+    align?: "start" | "end";
     onpick: (entry: MenuEntry) => void;
     onkeydown?: (event: KeyboardEvent) => void;
   }
 
-  let { entries, onpick, onkeydown }: Props = $props();
+  let { entries, align = "start", onpick, onkeydown }: Props = $props();
 </script>
 
 <div
   class="flyout"
+  class:align-end={align === "end"}
   role="menu"
   tabindex="-1"
+  use:motionEnter={{ y: -6, scale: 0.97, duration: 0.16 }}
+  out:fade={{ duration: 80 }}
   onkeydown={(event) => onkeydown?.(event)}
 >
   {#each entries as entry, index (index)}
@@ -30,7 +43,9 @@
         onclick={() => onpick(entry)}
       >
         <span class="check" class:set={entry.checked} aria-hidden="true">
-          {entry.checked !== undefined ? "✓" : ""}
+          {#if entry.checked === true}
+            <Check size={14} strokeWidth={2.5} />
+          {/if}
         </span>
         <span class="label">{entry.label}</span>
         {#if entry.hint}
@@ -45,16 +60,32 @@
   .flyout {
     position: absolute;
     top: 100%;
-    left: 0;
+    inset-inline-start: 0;
     min-width: 252px;
+    /* Track and chapter lists run long; the pane scrolls and keeps the
+       roving focus (keyboard arrows scroll the focused row into view).
+       Bounded by the window so tall menus never fall off the bottom edge. */
+    max-height: min(70vh, 520px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
     padding: 6px;
     display: flex;
     flex-direction: column;
     background: var(--bg-elevated);
     border: 1px solid var(--border);
     border-radius: var(--radius-md);
-    box-shadow: 0 14px 34px rgba(0, 0, 0, 0.5);
+    box-shadow: var(--shadow-lg);
     z-index: 40;
+  }
+
+  /*
+   * Anchoring the trailing edge is what actually keeps a flyout inside the
+   * window: the panel grows toward the inline start from the button's own
+   * trailing edge (leftwards in LTR, rightwards in RTL).
+   */
+  .flyout.align-end {
+    inset-inline-start: auto;
+    inset-inline-end: 0;
   }
 
   .menu-item {
@@ -68,7 +99,7 @@
     background: transparent;
     color: var(--text);
     font-size: 13px;
-    text-align: left;
+    text-align: start;
     cursor: pointer;
     white-space: nowrap;
   }
@@ -87,7 +118,7 @@
   }
 
   .menu-item:hover:enabled {
-    background: rgba(255, 255, 255, 0.08);
+    background: var(--hover);
   }
 
   .menu-item:focus-visible {
@@ -102,17 +133,17 @@
 
   .hint {
     flex: none;
-    margin-left: auto;
+    margin-inline-start: auto;
     font-size: 12px;
     color: var(--text-dim);
     letter-spacing: 0.02em;
-    text-align: right;
+    text-align: end;
   }
 
   .label {
     flex: 1;
     min-width: 0;
-    text-align: left;
+    text-align: start;
   }
 
   .separator {

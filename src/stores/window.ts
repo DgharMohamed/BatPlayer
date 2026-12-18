@@ -16,6 +16,8 @@ let regularSize: PhysicalSize | null = null;
 let restoreMaximizedAfterFullscreen = false;
 
 const RESIZE_SYNC_DEBOUNCE_MS = 120;
+/** Wait after leaving the maximized state before measuring the window. */
+const RESTORE_SETTLE_MS = 120;
 
 let resyncTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -107,7 +109,13 @@ export async function enterMiniPlayer(): Promise<void> {
   if (get(miniPlayer)) return;
   try {
     if (await win.isFullscreen()) await win.setFullscreen(false);
-    if (await win.isMaximized()) await win.unmaximize();
+    if (await win.isMaximized()) {
+      await win.unmaximize();
+      // Let the restore settle before capturing the size the window
+      // returns to: measuring mid-animation can latch the maximized
+      // geometry, and `regularSize` is what exitMiniPlayer restores.
+      await new Promise<void>((resolve) => setTimeout(resolve, RESTORE_SETTLE_MS));
+    }
     fullscreen.set(false);
     maximized.set(false);
     regularSize = await win.innerSize();

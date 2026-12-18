@@ -1,9 +1,11 @@
 <script lang="ts">
+  import { X } from "@lucide/svelte";
   import { onMount } from "svelte";
   import packageInfo from "../../package.json";
   import BatLogo from "./BatLogo.svelte";
   import { t } from "../i18n";
   import { appWebsite, termsUrl, privacyUrl, openExternal } from "../api/links";
+  import { motionEnter, motionPop } from "../utils/motion";
 
   interface Props {
     onclose: () => void;
@@ -75,10 +77,11 @@
     aria-describedby="about-description"
     tabindex="-1"
     bind:this={dialogEl}
+    use:motionEnter={{ y: 12, scale: 0.96, duration: 0.24 }}
     onkeydown={onDialogKeydown}
   >
-    <button class="close" type="button" title={t("about.close")} aria-label={t("about.close")} onclick={onclose}>
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
+    <button class="close" type="button" title={t("about.close")} aria-label={t("about.close")} use:motionPop onclick={onclose}>
+      <X size={16} strokeWidth={1.8} />
     </button>
 
     <div class="identity">
@@ -126,7 +129,7 @@
     display: grid;
     place-items: center;
     padding: 24px;
-    background: rgba(0, 0, 0, 0.68);
+    background: var(--scrim);
     backdrop-filter: blur(8px);
     animation: fade-in 140ms ease both;
   }
@@ -140,17 +143,17 @@
     padding: 0;
     border: 1px solid var(--border);
     border-radius: 16px;
-    background: linear-gradient(155deg, #1a1a20, var(--bg-elevated) 58%);
+    background: linear-gradient(155deg, var(--dialog-top), var(--bg-elevated) 58%);
     color: var(--text);
-    box-shadow: 0 28px 90px rgba(0, 0, 0, 0.62);
+    box-shadow: var(--shadow-xl);
     outline: none;
-    animation: rise-in 180ms ease both;
+    animation: none;
   }
 
   .close {
     position: absolute;
     top: 14px;
-    right: 14px;
+    inset-inline-end: 14px;
     z-index: 1;
     display: grid;
     width: 32px;
@@ -158,18 +161,14 @@
     place-items: center;
     border: 1px solid var(--border);
     border-radius: 8px;
-    background: rgba(255, 255, 255, 0.04);
+    background: var(--hover-soft);
     color: var(--text-dim);
     cursor: pointer;
   }
 
-  .close svg {
+  .close :global(svg) {
     width: 16px;
     height: 16px;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.8;
-    stroke-linecap: round;
   }
 
   .close:hover,
@@ -191,7 +190,7 @@
     width: 112px;
     height: auto;
     margin: 0 0 12px;
-    filter: drop-shadow(0 7px 24px rgba(255, 212, 0, 0.16));
+    filter: drop-shadow(0 7px 24px color-mix(in srgb, var(--accent) 16%, transparent));
   }
 
   .eyebrow {
@@ -270,7 +269,7 @@
   .links a:hover,
   .links a:focus-visible {
     border-color: var(--accent-soft);
-    background: rgba(255, 212, 0, 0.08);
+    background: color-mix(in srgb, var(--accent) 8%, transparent);
     color: var(--accent);
     outline: none;
   }
@@ -278,7 +277,7 @@
   .details {
     padding: 22px 32px 20px;
     border-top: 1px solid var(--border);
-    background: rgba(0, 0, 0, 0.12);
+    background: var(--sunken);
   }
 
   h2 {

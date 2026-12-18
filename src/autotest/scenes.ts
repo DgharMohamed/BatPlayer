@@ -19,7 +19,14 @@
 import { invoke } from "@tauri-apps/api/core";
 import { get } from "svelte/store";
 
-import { onPlayerEvent, stop, type PlayerEvent } from "../api/player";
+import {
+  onPlayerEvent,
+  playPause,
+  screenshot,
+  seekTo,
+  stop,
+  type PlayerEvent,
+} from "../api/player";
 import {
   advance,
   clearPlaylist,
@@ -28,9 +35,22 @@ import {
   playlistIndex,
   setShuffle,
 } from "../stores/playlist";
-import { currentPath, eofReached, handlePlayerEvent, notice } from "../stores/player";
+import {
+  currentPath,
+  currentTime,
+  displayTitle,
+  duration,
+  eofReached,
+  handlePlayerEvent,
+  loading,
+  mediaLoaded,
+  notice,
+  paused,
+} from "../stores/player";
+import { selectStreamQuality } from "../utils/actions";
+import { displayName } from "../utils/media";
 
-const SCENES = ["q2", "q3", "q4", "q5", "q6", "q7"] as const;
+const SCENES = ["q2", "q3", "q4", "q5", "q6", "q7", "url"] as const;
 type Scene = (typeof SCENES)[number];
 
 /** The clips the harness generates (scripts/autotest.ps1). */
@@ -312,7 +332,149 @@ async function sceneQ7(): Promise<void> {
   await reset();
 }
 
-async function runScene(scene: Scene): Promise<void> {
+/**
+ * Network streaming: `url:<link>` requests (a link carries no comma, so the
+ * scene-name list can hold it). The link opens through the same frontend
+ * pipeline as a file — `playPaths` → the engine — and must reach
+ * `fileLoaded` with the engine reporting a duration; page links exercise
+ * the mpv `ytdl` hook and its `yt-dlp` helper on the way.
+ *
+ * Loading is not playing, so the scene then waits and checks that the clock
+ * actually advanced *and* dumps a decoded frame through the app's own
+ * screenshot command (its path is logged): a stream that opens but never
+ * renders shows up as position 0 and/or a missing frame instead of a false
+ * PASS. The captured title and any notice keep a failure self-explaining.
+ *
+ * A second `quality:<id>` request drives the Video menu's quality action on
+ * that live stream (BatPlayer extension): the action must apply the cap and
+ * reopen the link, so the scene waits for playback to come back and dumps
+ * the new frame too — the two frame files' dimensions are the proof, and
+ * the harness leaves them on disk for inspection.
+ *
+ * That reopen must also *continue* the session, not restart it. The scene
+ * parks the stream below the 5s resume floor and pauses it first — the case
+ * where the stored-hint reopen began the clip from 0 and came back playing —
+ * then fails unless the new stream lands on the same second, still paused,
+ * with the clock never dipping back to the start. A second swap, this time
+ * while playing, checks the everyday case the same way.
+ */
+
+/** Position the quality swap is measured from; under mpv-history's 5s floor. */
+const SWAP_POSITION = 2.5;
+
+async function sceneUrl(url: string, quality: string): Promise<void> {
+  if (url === "") {
+    await log("| url | FAIL | no link given (expected url:<link>)");
+    return;
+  }
+  playPaths([url]);
+  const loaded = await waitFor(
+    () => get(mediaLoaded) && get(currentPath) === url,
+    60_000,
+  );
+  // Long enough for a 4K page link to demux, decode and settle.
+  await sleep(8_000);
+  const position = get(currentTime);
+  const frame = await shot();
+  let replayed = "n/a";
+  let replayFrame = "n/a";
+  let continued: boolean | null = null;
+  let pausedKept: boolean | null = null;
+  let playingContinued: boolean | null = null;
+  let playingPositions = "n/a";
+  let resumedAt = 0;
+  let lowestClock = Number.POSITIVE_INFINITY;
+  if (quality !== "") {
+    // Park under the 5s resume floor and pause: this is the session a stored
+    // -hint reopen used to lose, and it is the one the swap must carry over.
+    await seekTo(SWAP_POSITION);
+    await sleep(1_200);
+    await playPause();
+    await sleep(800);
+    const swappedAt = get(currentTime);
+    const clock = transitions(currentTime);
+    // The old stream is still playing when the action returns, so "position
+    // moved" proves nothing: wait for the reopen's own `startFile` marker
+    // first, then for it to settle before the frame is dumped (mpv keeps
+    // showing the previous stream's last frame until the new one decodes).
+    const before = events.length;
+    await selectStreamQuality(quality);
+    const restarted = await waitFor(
+      () => events.slice(before).includes("startFile"),
+      30_000,
+    );
+    const back = await waitFor(
+      () => get(mediaLoaded) && !get(loading) && get(currentTime) > 1,
+      90_000,
+    );
+    await sleep(4_000);
+    replayFrame = await shot();
+    // The clock dipping back toward 0 while the swap runs is what a restart
+    // looks like on the progress bar; the held value is the fix.
+    lowestClock = clock.list.reduce(
+      (low, entry) => Math.min(low, entry.value),
+      swappedAt,
+    );
+    clock.stop();
+    resumedAt = get(currentTime);
+    continued = Math.abs(resumedAt - swappedAt) <= 1.5;
+    pausedKept = get(paused);
+
+    // The everyday case: a swap while the stream is *playing*. It has to
+    // continue from the live position too (the replaced stream keeps running
+    // while the new URL resolves, and the target follows it).
+    await playPause();
+    await sleep(1_500);
+    const playingAt = get(currentTime);
+    const playingMark = events.length;
+    await selectStreamQuality(quality === "auto" ? "480" : "auto");
+    const restartedPlaying = await waitFor(
+      () => events.slice(playingMark).includes("startFile"),
+      30_000,
+    );
+    const backPlaying = await waitFor(
+      () => get(mediaLoaded) && !get(loading) && get(currentTime) > 1,
+      90_000,
+    );
+    await sleep(3_000);
+    const playingAfter = get(currentTime);
+    playingContinued =
+      restartedPlaying && backPlaying && playingAfter + 1 >= playingAt && !get(paused);
+    playingPositions = `${playingAt.toFixed(1)}->${playingAfter.toFixed(1)}`;
+    replayed = `${restarted}/${back} ${swappedAt.toFixed(1)}->${resumedAt.toFixed(1)}`;
+  }
+  await log(
+    `| url | ${
+      loaded &&
+      position > 0.5 &&
+      continued !== false &&
+      pausedKept !== false &&
+      playingContinued !== false
+        ? "PASS"
+        : "FAIL"
+    } | loaded=${loaded} name=${
+      displayName(url)
+    } position=${position.toFixed(1)}/${get(duration).toFixed(1)} paused=${get(
+      paused,
+    )} title="${get(displayTitle)}" frame="${frame}" quality="${quality}" replayed=${replayed} continued=${continued} pausedKept=${pausedKept} lowestClock=${lowestClock.toFixed(1)} replayPosition=${resumedAt.toFixed(
+      1,
+    )} playingContinued=${playingContinued} playing=${playingPositions} replayFrame="${replayFrame}" notice="${
+      get(notice)?.text ?? ""
+    }"`,
+  );
+  await reset();
+}
+
+/** Dumps a frame through the app's own screenshot command. */
+async function shot(): Promise<string> {
+  try {
+    return await screenshot();
+  } catch (error) {
+    return `failed: ${String(error)}`;
+  }
+}
+
+async function runScene(scene: Scene, url = "", quality = ""): Promise<void> {
   await log(`| ${scene} | start |`);
   events.length = 0;
   await reset();
@@ -335,6 +497,9 @@ async function runScene(scene: Scene): Promise<void> {
         break;
       case "q7":
         await sceneQ7();
+        break;
+      case "url":
+        await sceneUrl(url, quality);
         break;
     }
   } catch (error) {
@@ -364,9 +529,21 @@ export async function runPlaylistScenes(): Promise<void> {
     events.push(labelEvent(event));
   });
   await log(`| boot | ${requested.join(",")}`);
+  const link = requested.find((name) => name.startsWith("url:"))?.slice(4);
+  // `quality:<id>` rides along with the url scene: a link cannot contain a
+  // comma, so the request list stays parseable.
+  const quality = requested.find((name) => name.startsWith("quality:"))?.slice(8);
   for (const scene of SCENES) {
-    if (requested.includes(scene) || requested.includes("all")) {
-      await runScene(scene);
+    const asked =
+      requested.includes(scene) ||
+      requested.includes("all") ||
+      (scene === "url" && link !== undefined);
+    if (asked) {
+      await runScene(
+        scene,
+        scene === "url" ? link ?? "" : "",
+        scene === "url" ? quality ?? "" : "",
+      );
     }
   }
   await log(`| done |`);

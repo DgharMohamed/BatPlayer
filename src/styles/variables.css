@@ -1,6 +1,10 @@
 /*
  * BatPlayer design tokens. Dark is the default theme; the persisted light
  * palette activates behind `data-theme="light"` (see stores/settings.ts).
+ *
+ * Components must not hardcode a dark colour: every surface, hover wash,
+ * divider and shadow below has a light counterpart, so switching the
+ * attribute is the whole theme switch.
  */
 :root {
   color-scheme: dark;
@@ -16,8 +20,51 @@
 
   /* BatPlayer electric yellow. */
   --accent: #ffd400;
+  --accent-text: #0a0a0c;
   --accent-soft: rgba(255, 212, 0, 0.28);
   --danger: #ff5c5c;
+
+  /* Bars: the title bar fades top-down, the control bar bottom-up. */
+  --bar-fade: linear-gradient(to bottom, rgba(6, 6, 8, 0.94), rgba(10, 10, 13, 0.88));
+  --bar-fade-soft: linear-gradient(to bottom, rgba(6, 6, 8, 0.72), rgba(10, 10, 13, 0.4));
+
+  /* Panels and rows (playlist drawer, menus, context menu, About). */
+  --panel-sunken: #0b0c10;
+  --panel: #111319;
+  --row: #101116;
+  --row-hover: #181a21;
+  --menu-surface: rgba(18, 18, 22, 0.97);
+  --dialog-top: #1a1a20;
+  --sunken: rgba(0, 0, 0, 0.12);
+  --floating: rgba(12, 12, 15, 0.82);
+  --scrim: rgba(0, 0, 0, 0.68);
+
+  /* Interaction washes and strokes. */
+  --hover: rgba(255, 255, 255, 0.08);
+  --hover-soft: rgba(255, 255, 255, 0.04);
+  --border-strong: rgba(255, 255, 255, 0.18);
+  --track: rgba(255, 255, 255, 0.24);
+  --track-idle: rgba(255, 255, 255, 0.1);
+  --handle: rgba(255, 255, 255, 0.72);
+
+  /*
+   * Content drawn straight onto the stage. The stage only carries paint of
+   * its own while no media is loaded (the idle tint), so the token has a
+   * light counterpart; over live video the webview paints nothing but
+   * plates with their own backgrounds.
+   */
+  --on-video-dim: #9a9aa3;
+
+  /* Feedback. */
+  --danger-soft: rgba(255, 92, 92, 0.12);
+  --danger-line: rgba(255, 92, 92, 0.55);
+
+  /* Elevation. */
+  --shadow-sm: 0 6px 18px rgba(0, 0, 0, 0.35);
+  --shadow-md: 0 10px 30px rgba(0, 0, 0, 0.45);
+  --shadow-lg: 0 14px 34px rgba(0, 0, 0, 0.52);
+  --shadow-xl: 0 28px 90px rgba(0, 0, 0, 0.62);
+  --thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.5);
 
   --radius-sm: 6px;
   --radius-md: 10px;
@@ -27,14 +74,12 @@
 
   --transition-fast: 140ms ease;
   --transition-medium: 240ms ease;
+  /* Confident arrivals: menus, rows settling, notices. */
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-/*
- * Light palette (*the* persisted dark/light switch). Components that still
- * hardcode dark rgba panels (notice, mini player, context menu, …) get
- * converted during the 0.2.0 RTL/theme review; until then light stays an
- * opt-in, restore-first setting.
- */
+/* Light counterpart of every token above; the values are tuned so contrast
+   survives on white (the amber accent darkens to stay legible). */
 [data-theme="light"] {
   color-scheme: light;
 
@@ -47,8 +92,40 @@
   --text-dim: #5a5a64;
   --text-faint: #8a8a94;
 
-  /* Darker amber so the identity survives on white. */
   --accent: #a67c00;
+  --accent-text: #ffffff;
   --accent-soft: rgba(166, 124, 0, 0.24);
   --danger: #c73a3a;
+
+  --bar-fade: linear-gradient(to bottom, rgba(250, 250, 252, 0.97), rgba(244, 244, 246, 0.92));
+  --bar-fade-soft: linear-gradient(to bottom, rgba(250, 250, 252, 0.86), rgba(244, 244, 246, 0.62));
+
+  --panel-sunken: #ececf0;
+  --panel: #e7e7ed;
+  --row: #ffffff;
+  --row-hover: #f1f1f5;
+  --menu-surface: rgba(255, 255, 255, 0.98);
+  --dialog-top: #ffffff;
+  --sunken: rgba(15, 15, 20, 0.045);
+  --floating: rgba(255, 255, 255, 0.88);
+  --scrim: rgba(20, 20, 28, 0.42);
+
+  /* Under the light palette the idle stage is these tokens' surface. */
+  --on-video-dim: #5a5a64;
+
+  --hover: rgba(15, 15, 20, 0.07);
+  --hover-soft: rgba(15, 15, 20, 0.04);
+  --border-strong: rgba(15, 15, 20, 0.24);
+  --track: rgba(15, 15, 20, 0.2);
+  --track-idle: rgba(15, 15, 20, 0.1);
+  --handle: rgba(15, 15, 20, 0.45);
+
+  --danger-soft: rgba(199, 58, 58, 0.1);
+  --danger-line: rgba(199, 58, 58, 0.55);
+
+  --shadow-sm: 0 6px 18px rgba(18, 18, 26, 0.1);
+  --shadow-md: 0 10px 30px rgba(18, 18, 26, 0.12);
+  --shadow-lg: 0 14px 34px rgba(18, 18, 26, 0.14);
+  --shadow-xl: 0 28px 90px rgba(18, 18, 26, 0.18);
+  --thumb-shadow: 0 1px 3px rgba(18, 18, 26, 0.24);
 }

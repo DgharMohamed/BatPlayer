@@ -21,9 +21,32 @@ export type SettingsDoc = {
     /** Whether reopening a file seeks to its stored resume point. */
     resumeEnabled: boolean;
     autoLoadSubtitles: boolean;
+    /**
+     * Network-stream quality cap; an id from `STREAM_QUALITIES`
+     * (`src/utils/actions.ts`), applied to mpv as `ytdl-format`.
+     */
+    streamQuality: string;
   };
   ux: UxState;
   paths: { screenshots: string };
+};
+
+/**
+ * The document the app runs on before — or without — a persisted one: the
+ * boot pull failing (unreadable file, browser preview with no settings
+ * backend) must not leave the UI without defaults. Mirrors the `Default`
+ * impls in `src-tauri/src/settings.rs`.
+ */
+export const DEFAULT_SETTINGS: SettingsDoc = {
+  audio: { volume: 100, mute: false },
+  playback: {
+    speed: 1,
+    resumeEnabled: true,
+    autoLoadSubtitles: true,
+    streamQuality: "auto",
+  },
+  ux: { locale: "en", theme: "dark" },
+  paths: { screenshots: "" },
 };
 
 /** A partial update: only the sections present are applied in Rust. */

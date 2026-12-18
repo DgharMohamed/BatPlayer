@@ -5,30 +5,44 @@
  * swallowing them, so bad commands never disappear silently.
  */
 import {
+  applyStreamQuality,
+  changeAudioDelay,
+  changeSubDelay,
   cycleAudio,
   cycleSubtitle,
   frameStep,
+  jumpChapter,
   playPause,
   screenshot,
   seekBy,
   seekTo,
+  setAudioTrack,
   setMute,
   setSpeed,
+  setSubtitleTrack,
   setVolume,
   stop,
+  type TrackEntry,
 } from "../api/player";
 import { get } from "svelte/store";
 import { t } from "../i18n";
 import {
+  audioTracks,
+  chapters,
+  currentPath,
   currentTime,
   duration,
   eofReached,
+  idle,
   muted,
   paused,
+  refreshTracks,
   showNotice,
   speed,
+  subtitleTracks,
   volume,
 } from "../stores/player";
+import { settings } from "../stores/settings";
 import {
   advance,
   loopMode,
@@ -40,7 +54,7 @@ import {
   type LoopMode,
 } from "../stores/playlist";
 import { showOsd } from "../stores/osd";
-import { saveCurrentProgress } from "./media";
+import { isNetworkUrl, reopenStream, saveCurrentProgress } from "./media";
 
 const VOLUME_MAX = 130;
 const SPEED_MIN = 0.25;
@@ -110,6 +124,7 @@ export const seekAbsolute = (seconds: number): Promise<void> =>
 export async function cycleAudioTrack(): Promise<void> {
   try {
     const info = await cycleAudio();
+    await refreshTracks();
     showOsd({ kind: "audio", ...info });
   } catch (error) {
     showNotice(String(error));
@@ -119,7 +134,135 @@ export async function cycleAudioTrack(): Promise<void> {
 export async function cycleSubtitleTrack(): Promise<void> {
   try {
     const info = await cycleSubtitle();
+    await refreshTracks();
     showOsd({ kind: "subtitle", ...info });
+  } catch (error) {
+    showNotice(String(error));
+  }
+}
+
+/** The flat label a track row and its OSD share: title, else language,
+ * else codec, else the raw mpv id. */
+export function trackName(entry: TrackEntry): string {
+  return (
+    entry.title?.trim() || entry.language?.trim() || entry.codec?.trim() || `# ${entry.id}`
+  );
+}
+
+/**
+ * Selects an audio track by id (`null` switches the audio off), then
+ * re-pulls so the menus and the OSD report the settled state.
+ */
+export async function selectAudioTrack(id: number | null): Promise<void> {
+  try {
+    await setAudioTrack(id);
+    await refreshTracks();
+    const selected = get(audioTracks).find((entry) => entry.selected);
+    const label = selected ? trackName(selected) : t("osd.off");
+    showOsd({ kind: "text", text: `${t("osd.audio")} — ${label}` });
+  } catch (error) {
+    showNotice(String(error));
+  }
+}
+
+/** Selects a subtitle track by id (`null` switches subs off), OSD after. */
+export async function selectSubtitleTrack(id: number | null): Promise<void> {
+  try {
+    await setSubtitleTrack(id);
+    await refreshTracks();
+    const selected = get(subtitleTracks).find((entry) => entry.selected);
+    const label = selected ? trackName(selected) : t("osd.off");
+    showOsd({ kind: "text", text: `${t("osd.subtitle")} — ${label}` });
+  } catch (error) {
+    showNotice(String(error));
+  }
+}
+
+/** Formats an engine offset the way the OSD reads it: “+0.5s”. */
+function formatOffset(offset: number): string {
+  const sign = offset > 0 ? "+" : offset < 0 ? "−" : "";
+  return `${sign}${Math.abs(offset).toFixed(1)}s`;
+}
+
+/** Steps subtitle timing by `delta` seconds; the OSD names the new offset. */
+export async function shiftSubDelay(delta: number): Promise<void> {
+  try {
+    const offset = await changeSubDelay(delta);
+    showOsd({ kind: "text", text: `${t("osd.subDelay")} ${formatOffset(offset)}` });
+  } catch (error) {
+    showNotice(String(error));
+  }
+}
+
+/** Steps audio timing; same shape as the subtitle half. */
+export async function shiftAudioDelay(delta: number): Promise<void> {
+  try {
+    const offset = await changeAudioDelay(delta);
+    showOsd({ kind: "text", text: `${t("osd.audioDelay")} ${formatOffset(offset)}` });
+  } catch (error) {
+    showNotice(String(error));
+  }
+}
+
+/**
+ * Network-stream quality caps, from best to smallest (a BatPlayer
+ * extension: VLC only carries a preferred-resolution preference, with no
+ * per-stream menu). Each id is both a `playback.streamQuality` value and
+ * the suffix of its `menu.quality_*` label.
+ */
+export const STREAM_QUALITIES = ["auto", "1080", "720", "480", "lowest"] as const;
+export type StreamQuality = (typeof STREAM_QUALITIES)[number];
+
+/**
+ * Applies a quality cap and persists it (the Rust command writes the player
+ * option and the settings document together, the way `set_speed` does).
+ *
+ * mpv reads the format string when a stream starts loading, so a link that is
+ * already open keeps the quality it was opened with: the action reopens it
+ * through `reopenStream`, which continues from the position measured here —
+ * not from the stored resume point, which is floored at 5s and lags the
+ * periodic saver.
+ */
+export async function selectStreamQuality(quality: string): Promise<void> {
+  try {
+    await applyStreamQuality(quality);
+  } catch (error) {
+    showNotice(String(error), "error");
+    return;
+  }
+  // The command wrote through to Rust; mirror it so the menu's check mark
+  // and the next playback-section patch keep the new value.
+  settings.update((doc) =>
+    doc === null
+      ? doc
+      : { ...doc, playback: { ...doc.playback, streamQuality: quality } },
+  );
+  const opened = get(currentPath);
+  if (opened !== null && isNetworkUrl(opened) && !get(idle)) {
+    // Read the session before the reload: the live clock is the accurate
+    // position, and a paused stream must not come back playing.
+    const position = get(currentTime);
+    const wasPaused = get(paused);
+    showOsd({
+      kind: "text",
+      text: `${t("osd.quality")} — ${t(`menu.quality_${quality}`)}`,
+    });
+    await reopenStream(opened, position, wasPaused);
+  }
+}
+
+/**
+ * Jumps to the chapter at its pull index and names it on the OSD; the
+ * seek reuses mpv's `chapter` property, which clamps out-of-range values.
+ */
+export async function walkChapter(index: number): Promise<void> {
+  const entry = get(chapters)[index];
+  try {
+    await jumpChapter(index);
+    if (entry) {
+      const name = entry.title?.trim() || `#${index + 1}`;
+      showOsd({ kind: "text", text: `${t("osd.chapter")} — ${name}` });
+    }
   } catch (error) {
     showNotice(String(error));
   }

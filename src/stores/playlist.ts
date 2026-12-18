@@ -13,12 +13,22 @@
  * with the opened file(s) — a visible queue always matches what the user
  * last asked to play (documented deviation: VLC's dialog opens accumulate
  * playlist entries instead). Enqueued additions extend the current queue.
+ *
+ * Persistence (0.2.0): the queue survives a restart. Boot pulls the stored
+ * document — items, playing index, loop mode, shuffle flag — and rebuilds
+ * the panel without autoplay (see `bindPlaylist`); every later change
+ * writes the whole document back through `api/playlist`. Missing files
+ * keep their rows (a playlist on a removable drive is a real scenario);
+ * playback skips them at play time with the existing "skipped" notice.
+ * The shuffle pool is never persisted — it is random by definition and is
+ * rebuilt here when the restored mode is "on".
  */
 import { get, writable } from "svelte/store";
 
+import { getPlaylist, savePlaylist, type PlaylistDoc } from "../api/playlist";
 import { playPause, seekTo } from "../api/player";
 import { eofReached, onEndFile, showNotice } from "../stores/player";
-import { isMediaPath, openMediaPath } from "../utils/media";
+import { displayName, isMediaPath, openMediaPath } from "../utils/media";
 import { t } from "../i18n";
 
 export type LoopMode = "off" | "all" | "one";
@@ -46,14 +56,6 @@ export const playlistDockWidth = writable(320);
  */
 let pool: number[] = [];
 
-function baseName(path: string): string {
-  return path.split(/[\\/]/).pop() ?? path;
-}
-
-function nameItems(paths: string[]): PlaylistItem[] {
-  return paths.map((path) => ({ path, name: baseName(path) }));
-}
-
 /** Returns `indices` shuffled into a new array. */
 function shuffledIndices(indices: number[]): number[] {
   const order = [...indices];
@@ -78,7 +80,7 @@ export function playPaths(paths: string[]): void {
   if (media.length === 0) {
     return;
   }
-  playlistItems.set(nameItems(media));
+  playlistItems.set(media.map((path) => ({ path, name: displayName(path) })));
   playlistIndex.set(-1);
   pool = get(shuffleEnabled) ? shuffledOrder(media.length) : [];
   void playAt(0);
@@ -93,7 +95,10 @@ export function enqueue(paths: string[]): void {
     return;
   }
   const oldCount = get(playlistItems).length;
-  playlistItems.update((items) => [...items, ...nameItems(media)]);
+  playlistItems.update((items) => [
+    ...items,
+    ...media.map((path) => ({ path, name: displayName(path) })),
+  ]);
   const count = get(playlistItems).length;
   if (get(playlistIndex) >= 0) {
     // Playing: the additions only extend the list (and the shuffle pool).
@@ -162,6 +167,41 @@ export function removeAt(index: number): void {
     pool = pool
       .filter((position) => position !== index)
       .map((position) => (position > index ? position - 1 : position));
+  }
+}
+
+/**
+ * Reorders a queue item from `from` to `to`, keeping `playlistIndex` and
+ * the shuffle pool aligned with the shifted positions.
+ */
+export function moveItem(from: number, to: number): void {
+  if (from === to) {
+    return;
+  }
+  const items = get(playlistItems);
+  if (from < 0 || to < 0 || from >= items.length || to >= items.length) {
+    return;
+  }
+  const next = [...items];
+  const [moved] = next.splice(from, 1);
+  if (moved === undefined) {
+    return;
+  }
+  next.splice(to, 0, moved);
+  playlistItems.set(next);
+
+  const remap = (idx: number): number => {
+    if (idx === from) return to;
+    if (from < to && idx > from && idx <= to) return idx - 1;
+    if (to < from && idx >= to && idx < from) return idx + 1;
+    return idx;
+  };
+  const current = get(playlistIndex);
+  if (current >= 0) {
+    playlistIndex.set(remap(current));
+  }
+  if (get(shuffleEnabled)) {
+    pool = pool.map(remap);
   }
 }
 
@@ -311,3 +351,85 @@ onEndFile((error) => {
   }
   void onCurrentEnded(error);
 });
+
+// --- Persistence -----------------------------------------------------------
+
+/**
+ * True while the boot restore is applying the stored document, so the
+ * subscriptions below neither write it back (it would be a no-op save) nor
+ * race the later mutations that should persist.
+ */
+let restoring = false;
+
+/**
+ * False until the boot restore finishes. Arming only after the pull is not
+ * a nicety: `writable.subscribe` fires its handler immediately, so an armed
+ * persistence layer would push an *empty* document to Rust before the
+ * restore could ever read the real one.
+ */
+let persistArmed = false;
+
+/** Writes the current queue snapshot back to Rust (which dedupes). */
+function persist(): void {
+  if (!persistArmed || restoring) {
+    return;
+  }
+  const doc: PlaylistDoc = {
+    items: get(playlistItems).map((item) => item.path),
+    index: get(playlistIndex),
+    loopMode: get(loopMode),
+    shuffleEnabled: get(shuffleEnabled),
+  };
+  void savePlaylist(doc).catch((error: unknown) => {
+    console.error("Could not save the queue", error);
+  });
+}
+
+// Every mutating operation lands on one of these four stores, so their
+// subscriptions alone cover the save list (replace, enqueue, remove, clear,
+// loop/shuffle change, play-position change).
+playlistItems.subscribe(persist);
+playlistIndex.subscribe(persist);
+loopMode.subscribe(persist);
+shuffleEnabled.subscribe(persist);
+
+/** Narrows a stored loop mode; unknown strings degrade to "off". */
+function normalizeLoopMode(value: string): LoopMode {
+  return value === "all" || value === "one" ? value : "off";
+}
+
+/**
+ * Boot restore: pulls the persisted queue and rebuilds the panel without
+ * autoplay — the highlight sits where playback left the list, and nothing
+ * loads until the user starts something. Restoring does not bypass the
+ * replace rule above: it fills the panel directly, and any later direct
+ * open (dialog, drop, "Open with") replaces what was restored. The shuffle
+ * pool (not persisted) rebuilds here when the stored mode was "on", with
+ * the restored index excluded the same way a live `setShuffle` excludes
+ * the playing item.
+ */
+export async function bindPlaylist(): Promise<void> {
+  try {
+    const doc = await getPlaylist();
+    restoring = true;
+    try {
+      playlistItems.set(doc.items.map((path) => ({ path, name: displayName(path) })));
+      playlistIndex.set(doc.index);
+      loopMode.set(normalizeLoopMode(doc.loopMode));
+      shuffleEnabled.set(doc.shuffleEnabled);
+      if (doc.shuffleEnabled) {
+        const restored = doc.index;
+        pool = shuffledIndices(
+          doc.items.map((_, index) => index).filter((item) => item !== restored),
+        );
+      }
+    } finally {
+      restoring = false;
+    }
+  } catch (error) {
+    // A failed pull only costs the restore; the queue changes made this
+    // session still persist normally afterwards.
+    console.error("Could not restore the queue", error);
+  }
+  persistArmed = true;
+}

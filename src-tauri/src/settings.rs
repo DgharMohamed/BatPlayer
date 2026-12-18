@@ -35,6 +35,10 @@ const SPEED_MAX: f64 = 4.0;
 /// entry. Grows with the dictionaries they point at.
 const LOCALES: [&str; 2] = ["en", "ar"];
 const THEMES: [&str; 2] = ["dark", "light"];
+/// Network-stream quality caps offered by the Video menu; anything else
+/// reads as "auto" (mpv's own best-quality choice). Grows with the rows in
+/// `src/utils/actions.ts`'s `STREAM_QUALITIES`.
+const QUALITIES: [&str; 5] = ["auto", "1080", "720", "480", "lowest"];
 
 /// Volume/mute snapshot applied to every fresh mpv instance.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -56,13 +60,16 @@ impl Default for AudioState {
 /// Playback-wide defaults. `resume_enabled` gates the reopen-time seek to
 /// the stored position (recording progress continues either way, so
 /// re-enabling later finds the old positions usable). `auto_load_subtitles`
-/// is wiring into mpv's `sub-auto` is scheduled with the track milestone.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+/// seeds mpv's `sub-auto` once at startup (see `player::sub_auto_option`),
+/// and `stream_quality` one of [`QUALITIES`], seeding mpv's `ytdl-format`
+/// (see `player::stream_quality_format`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct PlaybackState {
     pub speed: f64,
     pub resume_enabled: bool,
     pub auto_load_subtitles: bool,
+    pub stream_quality: String,
 }
 
 impl Default for PlaybackState {
@@ -71,6 +78,7 @@ impl Default for PlaybackState {
             speed: 1.0,
             resume_enabled: true,
             auto_load_subtitles: true,
+            stream_quality: "auto".to_string(),
         }
     }
 }
@@ -217,7 +225,7 @@ impl Settings {
 
     /// The playback defaults, read before the first file loads.
     pub fn playback(&self) -> PlaybackState {
-        lock(&self.inner.doc).playback
+        lock(&self.inner.doc).playback.clone()
     }
 
     /// The path overrides.
@@ -231,14 +239,16 @@ impl Settings {
     pub fn patch(&self, patch: SettingsPatch) {
         let mut doc = lock(&self.inner.doc);
         let mut changed = false;
-        if let Some(audio) = patch.audio
-            && audio != doc.audio
-        {
-            doc.audio = audio;
-            changed = true;
+        if let Some(mut audio) = patch.audio {
+            audio.volume = sanitize_volume(audio.volume);
+            if audio != doc.audio {
+                doc.audio = audio;
+                changed = true;
+            }
         }
         if let Some(mut playback) = patch.playback {
             playback.speed = sanitize_speed(playback.speed);
+            normalize_quality(&mut playback.stream_quality);
             if playback != doc.playback {
                 doc.playback = playback;
                 changed = true;
@@ -266,6 +276,7 @@ impl Settings {
     /// Updates either half of the audio state and schedules a flush. `None`
     /// leaves a value untouched, so each command sends only what it knows.
     pub fn set_audio(&self, volume: Option<f64>, mute: Option<bool>) {
+        let volume = volume.map(sanitize_volume);
         let mut doc = lock(&self.inner.doc);
         let changed = volume.is_some_and(|v| v != doc.audio.volume)
             || mute.is_some_and(|m| m != doc.audio.mute);
@@ -289,6 +300,21 @@ impl Settings {
             return;
         }
         doc.playback.speed = speed;
+        drop(doc);
+        self.schedule_flush();
+    }
+
+    /// Persists the network-stream quality the `set_stream_quality` command
+    /// just applied to mpv. An unknown id is stored as the default instead
+    /// of a value the next session could not use.
+    pub fn set_stream_quality(&self, quality: &str) {
+        let mut quality = quality.to_string();
+        normalize_quality(&mut quality);
+        let mut doc = lock(&self.inner.doc);
+        if doc.playback.stream_quality == quality {
+            return;
+        }
+        doc.playback.stream_quality = quality;
         drop(doc);
         self.schedule_flush();
     }
@@ -408,6 +434,16 @@ fn wait_deadline<'a>(
     }
 }
 
+/// Clamps a stored or patched volume into mpv's configured range; anything
+/// wild reads as the default.
+fn sanitize_volume(volume: f64) -> f64 {
+    if volume.is_finite() && (0.0..=VOLUME_MAX).contains(&volume) {
+        volume
+    } else {
+        AudioState::default().volume
+    }
+}
+
 /// Clamps a stored or patched speed into the UI's range; anything wild
 /// reads as the default.
 fn sanitize_speed(speed: f64) -> f64 {
@@ -415,6 +451,14 @@ fn sanitize_speed(speed: f64) -> f64 {
         speed
     } else {
         1.0
+    }
+}
+
+/// Normalizes the stream-quality id, the same way `normalize_ux` guards
+/// locale and theme: an unknown value degrades to "auto".
+fn normalize_quality(quality: &mut String) {
+    if !QUALITIES.contains(&quality.as_str()) {
+        *quality = PlaybackState::default().stream_quality;
     }
 }
 
@@ -432,10 +476,9 @@ fn normalize_ux(ux: &mut UxState) {
 /// Applies the numeric sanity rules to a doc read from disk. Patches go
 /// through the same functions at their section.
 fn sanitize(doc: &mut SettingsDoc) {
-    if !(doc.audio.volume.is_finite() && (0.0..=VOLUME_MAX).contains(&doc.audio.volume)) {
-        doc.audio.volume = AudioState::default().volume;
-    }
+    doc.audio.volume = sanitize_volume(doc.audio.volume);
     doc.playback.speed = sanitize_speed(doc.playback.speed);
+    normalize_quality(&mut doc.playback.stream_quality);
     normalize_ux(&mut doc.ux);
 }
 
@@ -569,6 +612,23 @@ mod tests {
         }
         let reopened = Settings::open(&dir);
         assert_eq!(reopened.document().playback.speed, 1.5);
+    }
+
+    #[test]
+    fn stream_quality_persists_and_normalizes() {
+        let dir = scratch("quality");
+        {
+            let settings = Settings::open(&dir);
+            assert_eq!(settings.document().playback.stream_quality, "auto");
+            settings.set_stream_quality("720");
+            assert_eq!(settings.document().playback.stream_quality, "720");
+            // An id this build does not know must not survive into the file.
+            settings.set_stream_quality("1080p-ultra");
+            assert_eq!(settings.document().playback.stream_quality, "auto");
+            settings.set_stream_quality("480");
+        }
+        let reopened = Settings::open(&dir);
+        assert_eq!(reopened.document().playback.stream_quality, "480");
     }
 
     #[test]

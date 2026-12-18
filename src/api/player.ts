@@ -80,6 +80,14 @@ export const loadFile = (path: string): Promise<ResumeHint> =>
 
 export const playPause = (): Promise<void> => invoke("play_pause");
 
+/**
+ * Writes the pause state instead of toggling it: a reopen that must come back
+ * paused needs an idempotent write, since a toggle flips whichever way the
+ * engine happens to be in.
+ */
+export const setPaused = (paused: boolean): Promise<void> =>
+  invoke("set_paused", { paused });
+
 export const stop = (): Promise<void> => invoke("stop");
 
 export const seekTo = (seconds: number): Promise<void> => invoke("seek_to", { seconds });
@@ -92,12 +100,92 @@ export const setMute = (mute: boolean): Promise<void> => invoke("set_mute", { mu
 
 export const setSpeed = (speed: number): Promise<void> => invoke("set_speed", { speed });
 
+/**
+ * Applies a network-stream quality cap to mpv and persists it. The option
+ * is read when a stream starts loading, so a running link keeps its own
+ * quality until it is reopened (the Video menu action does that).
+ */
+export const applyStreamQuality = (quality: string): Promise<void> =>
+  invoke("set_stream_quality", { quality });
+
+/** Returns the installed `yt-dlp` version if present on `PATH`, else `null`. */
+export const checkYtdlp = (): Promise<string | null> => invoke("check_ytdlp");
+
+/** Native OS clipboard helpers (avoid WebView2 browser permission prompts). */
+export const readClipboardText = (): Promise<string | null> =>
+  invoke("read_clipboard_text");
+
+export const writeClipboardText = (text: string): Promise<void> =>
+  invoke("write_clipboard_text", { text });
+
+/** Applies an allowlisted mpv property (video/audio/sub/A-B loop). */
+export const setMpvOption = (name: string, value: string): Promise<void> =>
+  invoke("set_mpv_option", { name, value });
+
+/** Reads/writes UTF-8 playlist files (`.m3u` / `.m3u8`). */
+export const readTextFile = (path: string): Promise<string> =>
+  invoke("read_text_file", { path });
+
+export const writeTextFile = (path: string, content: string): Promise<void> =>
+  invoke("write_text_file", { path, content });
+
 /** Position after a track cycle; `current` is 0 when the type is off. */
 export type TrackInfo = { current: number; total: number };
+
+/**
+ * One selectable track of the loaded file, as the Audio/Subtitle menus
+ * pull it. `selected` flags exactly one track of each kind (or none while
+ * the type is off); video tracks are deliberately absent because the
+ * player always renders them.
+ */
+export type TrackEntry = {
+  /** mpv's 1-based track id, the value the set commands write back. */
+  id: number;
+  /** "audio" or "sub" (mpv's track type). */
+  kind: "audio" | "sub";
+  title: string | null;
+  language: string | null;
+  codec: string | null;
+  /** Attached externally ("Add subtitle file…" or auto-load). */
+  external: boolean;
+  default: boolean;
+  selected: boolean;
+};
+
+/** One chapter of the loaded file, in file order. */
+export type ChapterEntry = {
+  title: string | null;
+  /** Seconds from the start of the file. */
+  time: number;
+};
 
 export const cycleAudio = (): Promise<TrackInfo> => invoke("cycle_audio");
 
 export const cycleSubtitle = (): Promise<TrackInfo> => invoke("cycle_subtitle");
+
+/** Pulls the selectable audio/subtitle tracks of the loaded file. */
+export const trackList = (): Promise<TrackEntry[]> => invoke("track_list");
+
+/** Pulls the chapters of the loaded file (empty when it has none). */
+export const chapterList = (): Promise<ChapterEntry[]> => invoke("chapter_list");
+
+/** `null` switches the whole track type off (mpv's `aid`/`sid no`). */
+export const setAudioTrack = (id: number | null): Promise<void> =>
+  invoke("set_audio_track", { id });
+
+export const setSubtitleTrack = (id: number | null): Promise<void> =>
+  invoke("set_subtitle_track", { id });
+
+/** Shifts timing by `delta` seconds; resolves with the engine's new offset. */
+export const changeSubDelay = (delta: number): Promise<number> =>
+  invoke("change_sub_delay", { delta });
+
+export const changeAudioDelay = (delta: number): Promise<number> =>
+  invoke("change_audio_delay", { delta });
+
+/** Jumps to the chapter at its 0-based position in the pull order. */
+export const jumpChapter = (index: number): Promise<void> =>
+  invoke("jump_chapter", { index });
 
 export const addSubtitleFile = (path: string): Promise<void> =>
   invoke("add_subtitle_file", { path });

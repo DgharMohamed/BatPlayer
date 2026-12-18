@@ -1,12 +1,35 @@
 <script lang="ts">
-  import { t } from "../i18n";
   import {
-    cycleAudioTrack,
-    cycleSubtitleTrack,
+    Camera,
+    Captions,
+    Check,
+    ListMusic,
+    Maximize2,
+    Minimize2,
+    Music,
+    Pause,
+    PictureInPicture2,
+    Play,
+    Plus,
+    RotateCcw,
+    SkipBack,
+    SkipForward,
+    SlidersHorizontal,
+    Square,
+    Volume2,
+    VolumeX,
+  } from "@lucide/svelte";
+  import { direction, t } from "../i18n";
+  import { motionPop } from "../utils/motion";
+  import {
     nextTrack,
     prevTrack,
     report,
     seekAbsolute,
+    selectAudioTrack,
+    selectSubtitleTrack,
+    shiftAudioDelay,
+    shiftSubDelay,
     stopPlayback,
     resetSpeed,
     stepSpeed,
@@ -14,10 +37,17 @@
     toggleMute,
     togglePlaylist,
     togglePlayPause,
+    trackName,
   } from "../utils/actions";
   import { setVolume } from "../api/player";
-  import { chromeHidden, pinChrome } from "../stores/chrome";
+  import { pickAndAttachSubtitle } from "../utils/media";
+  import { chromeHidden, pinChrome, settingsDialogOpen } from "../stores/chrome";
+  import { abLoopA, abLoopB, allBookmarks } from "../stores/features";
   import {
+    audioTracks,
+    bufferedTime,
+    chapters,
+    currentPath,
     currentTime,
     duration,
     eofReached,
@@ -26,6 +56,7 @@
     muted,
     paused,
     speed,
+    subtitleTracks,
     volume,
   } from "../stores/player";
   import { loopMode, playlistIndex, playlistItems, playlistOpen } from "../stores/playlist";
@@ -38,6 +69,8 @@
   let hoverRatio = $state<number | null>(null);
 
   let workable = $derived($mediaLoaded && !$idle);
+  /** True in RTL locales: the seek timeline grows leftward, zero on the right. */
+  const rtl = $derived(direction() === "rtl");
   /** Next enabled unless the un-looped queue's end is reached. */
   let canNext = $derived(
     $playlistItems.length > 0 &&
@@ -61,6 +94,45 @@
   const tipPercent = $derived(
     hoverRatio === null ? 0 : Math.min(99, Math.max(1, hoverRatio * 100)),
   );
+  /** Buffered/cached share of the seek bar (network streams). */
+  const bufferedPercent = $derived(
+    $duration > 0
+      ? Math.min(100, Math.max(playedPercent, ($bufferedTime / $duration) * 100))
+      : 0,
+  );
+  /** Hovered timestamp in seconds (RTL-aware). */
+  const hoverSeconds = $derived(
+    hoverRatio === null ? 0 : (rtl ? 1 - hoverRatio : hoverRatio) * $duration,
+  );
+  /** Chapter name at the hovered timestamp, if the file has chapters. */
+  const hoveredChapter = $derived.by(() => {
+    if (hoverRatio === null || $chapters.length === 0) return null;
+    let found: { title: string | null; time: number } | null = null;
+    for (const ch of $chapters) {
+      if (ch.time <= hoverSeconds) found = ch;
+      else break;
+    }
+    return found;
+  });
+
+  const currentBookmarks = $derived(
+    $currentPath ? ($allBookmarks[$currentPath] ?? []) : [],
+  );
+
+  /** Which quick track popover is open ("audio" | "sub" | null). */
+  let openPopover = $state<"audio" | "sub" | null>(null);
+
+  function togglePopover(kind: "audio" | "sub"): void {
+    openPopover = openPopover === kind ? null : kind;
+    pinChrome(openPopover !== null);
+  }
+
+  function closePopover(): void {
+    if (openPopover !== null) {
+      openPopover = null;
+      pinChrome(false);
+    }
+  }
 
   function onSeekInput(event: Event): void {
     dragValue = Number((event.target as HTMLInputElement).value);
@@ -96,17 +168,78 @@
   Both bars pin their visibility while the pointer is over them, so a
   stationary cursor never lets the controls slide away mid-interaction.
 -->
+<svelte:window
+  onpointerdown={(event) => {
+    if (
+      openPopover !== null &&
+      !(event.target instanceof Element && event.target.closest(".popover-anchor"))
+    ) {
+      closePopover();
+    }
+  }}
+  onkeydown={(event) => {
+    if (event.key === "Escape" && openPopover !== null) {
+      event.preventDefault();
+      closePopover();
+    }
+  }}
+/>
+
 <footer
   class="control-bar"
   class:hidden={$chromeHidden}
   class:fullscreen={$fullscreen}
   class:mini={$miniPlayer}
   onpointerenter={() => pinChrome(true)}
-  onpointerleave={() => pinChrome(false)}
+  onpointerleave={() => {
+    if (openPopover === null) pinChrome(false);
+  }}
 >
   <div class="seek">
+    {#if bufferedPercent > playedPercent && workable}
+      <div
+        class="buffer-fill"
+        class:rtl
+        style:width="{bufferedPercent}%"
+        aria-hidden="true"
+      ></div>
+    {/if}
+    {#if $duration > 0 && $abLoopA !== null && $abLoopB !== null && workable}
+      <div
+        class="ab-range"
+        style:inset-inline-start="{(Math.min($abLoopA, $abLoopB) / $duration) * 100}%"
+        style:width="{(Math.abs($abLoopB - $abLoopA) / $duration) * 100}%"
+        aria-hidden="true"
+      ></div>
+    {/if}
+    {#if $duration > 0 && currentBookmarks.length > 0 && workable}
+      <div class="bookmark-marks" aria-hidden="true">
+        {#each currentBookmarks as bm (bm.id)}
+          {#if bm.time > 0 && bm.time < $duration}
+            <span
+              class="bookmark-dot"
+              style:inset-inline-start="{(bm.time / $duration) * 100}%"
+            ></span>
+          {/if}
+        {/each}
+      </div>
+    {/if}
+    {#if $duration > 0 && $chapters.length > 0 && workable}
+      <div class="chapter-marks" aria-hidden="true">
+        {#each $chapters as chapter (chapter.time)}
+          {#if chapter.time > 0 && chapter.time < $duration}
+            <span
+              class="chapter-tick"
+              style:inset-inline-start="{(chapter.time / $duration) * 100}%"
+            ></span>
+          {/if}
+        {/each}
+      </div>
+    {/if}
     <input
       class="seek-bar"
+      class:rtl
+      dir={rtl ? "rtl" : "ltr"}
       type="range"
       min="0"
       max={$duration}
@@ -123,7 +256,11 @@
     />
     {#if hoverRatio !== null && $duration > 0 && workable}
       <div class="seek-tip" style="left: {tipPercent}%">
-        {formatTime(hoverRatio * $duration)}
+        {#if hoveredChapter}
+          <span class="tip-chapter">{hoveredChapter.title?.trim() || t("controls.chapter")}</span>
+          <span class="tip-sep">·</span>
+        {/if}
+        {formatTime(hoverSeconds)}
       </div>
     {/if}
   </div>
@@ -156,23 +293,20 @@
       >+</button>
       <button
         class="icon-btn"
+        class:mirror={rtl}
         type="button"
         disabled={$playlistItems.length === 0}
         title={`${t("controls.previous")} (P)`}
         aria-label={t("controls.previous")}
+        use:motionPop
         onclick={() => void prevTrack()}
       >
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          {#if $playlistIndex > 0}
-            <path d="M6 6h2v12H6zm3.5 6 5.5 4V8z" />
-          {:else}
-            <path d="M6 6h2v12H6zM20 6l-8.5 6 8.5 6z" />
-          {/if}
-        </svg>
+        <SkipBack size={18} strokeWidth={1.9} />
       </button>
 
       <button
         class="icon-btn play-btn"
+        class:mirror={rtl}
         type="button"
         disabled={!workable}
         title={`${t(
@@ -181,36 +315,29 @@
         aria-label={t(
           $eofReached ? "controls.replay" : $paused ? "controls.play" : "controls.pause",
         )}
+        use:motionPop={{ scale: 0.88 }}
         onclick={() => void togglePlayPause()}
       >
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          {#if $eofReached}
-            <path
-              d="M12 5V1L7 6l5 5V7c3.31 0 6 2.69 6 6s-2.69 6-6 6-6-2.69-6-6H4c0 4.42 3.58 8 8 8s8-3.58 8-8-3.58-8-8-8z"
-            />
-          {:else if $paused}
-            <path d="M8 5v14l11-7z" />
-          {:else}
-            <path d="M6 5h4v14H6zM14 5h4v14h-4z" />
-          {/if}
-        </svg>
+        {#if $eofReached}
+          <RotateCcw size={20} strokeWidth={2} />
+        {:else if $paused}
+          <Play size={20} strokeWidth={2} fill="currentColor" />
+        {:else}
+          <Pause size={20} strokeWidth={2} fill="currentColor" />
+        {/if}
       </button>
 
       <button
         class="icon-btn"
+        class:mirror={rtl}
         type="button"
         disabled={!canNext}
         title={`${t("controls.next")} (N)`}
         aria-label={t("controls.next")}
+        use:motionPop
         onclick={() => void nextTrack()}
       >
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          {#if canNext && $playlistIndex < $playlistItems.length - 1}
-            <path d="M16 6h2v12h-2zM6 18l8.5-6L6 6z" />
-          {:else}
-            <path d="M16 6h2v12h-2zM6 6l8.5 6L6 18z" />
-          {/if}
-        </svg>
+        <SkipForward size={18} strokeWidth={1.9} />
       </button>
 
       <button
@@ -219,9 +346,10 @@
         disabled={!workable}
         title={`${t("controls.stop")} (S)`}
         aria-label={t("controls.stop")}
+        use:motionPop
         onclick={() => void stopPlayback()}
       >
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7h10v10H7z" /></svg>
+        <Square size={15} strokeWidth={1.9} fill="currentColor" />
       </button>
 
       <span class="time-label">{timeLabel}</span>
@@ -234,21 +362,20 @@
         disabled={!workable}
         title={`${t($muted ? "controls.unmute" : "controls.mute")} (M)`}
         aria-label={t($muted ? "controls.unmute" : "controls.mute")}
+        use:motionPop
         onclick={() => void toggleMute()}
       >
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          {#if $muted}
-            <path
-              d="M16.5 12a4.5 4.5 0 0 0-2.5-4v2.2l2.5 2.5V12zM19 12a7.5 7.5 0 0 1-.54 2.64l1.51 1.51A9.8 9.8 0 0 0 21 12a9.78 9.78 0 0 0-7-8.77v2.06A7.86 7.86 0 0 1 19 12zM4.27 3 3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25A7.5 7.5 0 0 1 12 19.5a7.57 7.57 0 0 1-.76-.05v2.03A9.8 9.8 0 0 0 12 21.5 9.78 9.78 0 0 0 19.73 21 21 21 0 0 1 4.27 3zM12 4 9.91 6.09 12 8.18V4z"
-            />
-          {:else}
-            <path d="M3 9v6h4l5 5V4L7 9H3zM16.5 12a4.5 4.5 0 0 0-2.5-4v8a4.5 4.5 0 0 0 2.5-4z" />
-          {/if}
-        </svg>
+        {#if $muted}
+          <VolumeX size={18} strokeWidth={1.9} />
+        {:else}
+          <Volume2 size={18} strokeWidth={1.9} />
+        {/if}
       </button>
 
       <input
         class="volume-bar"
+        class:rtl
+        dir={rtl ? "rtl" : "ltr"}
         type="range"
         min="0"
         max="130"
@@ -262,31 +389,147 @@
         oninput={onVolumeInput}
       />
 
-      <button
-        class="icon-btn"
-        type="button"
-        disabled={!workable}
-        title={`${t("controls.audioTrack")} (B)`}
-        aria-label={t("controls.audioTrack")}
-        onclick={() => void cycleAudioTrack()}
-      >
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v10.55A4 4 0 1 0 14 17V7h4V3h-6z" /></svg>
-      </button>
+      <div class="popover-anchor">
+        <button
+          class="icon-btn"
+          class:armed={openPopover === "audio"}
+          type="button"
+          disabled={!workable}
+          title={`${t("controls.audioTrack")} (B)`}
+          aria-label={t("controls.audioTrack")}
+          aria-haspopup="menu"
+          aria-expanded={openPopover === "audio"}
+          use:motionPop
+          onclick={() => togglePopover("audio")}
+        >
+          <Music size={17} strokeWidth={1.9} />
+        </button>
+        {#if openPopover === "audio"}
+          <div class="track-popover" role="menu">
+            <div class="popover-list">
+              <button
+                type="button"
+                role="menuitemradio"
+                aria-checked={$audioTracks.every((tr) => !tr.selected)}
+                onclick={() => {
+                  closePopover();
+                  void selectAudioTrack(null);
+                }}
+              >
+                <span class="pop-check">
+                  {#if $audioTracks.every((tr) => !tr.selected)}
+                    <Check size={13} strokeWidth={2.5} />
+                  {/if}
+                </span>
+                <span>{t("controls.trackOff")}</span>
+              </button>
+              {#each $audioTracks as entry (entry.id)}
+                <button
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={entry.selected}
+                  onclick={() => {
+                    closePopover();
+                    void selectAudioTrack(entry.id);
+                  }}
+                >
+                  <span class="pop-check">
+                    {#if entry.selected}
+                      <Check size={13} strokeWidth={2.5} />
+                    {/if}
+                  </span>
+                  <span class="pop-label">{trackName(entry)}</span>
+                </button>
+              {/each}
+            </div>
+            <div class="popover-sep"></div>
+            <div class="popover-delay">
+              <span>{t("controls.delay")}</span>
+              <div class="delay-btns">
+                <button type="button" onclick={() => void shiftAudioDelay(-0.1)}>−0.1s</button>
+                <button type="button" onclick={() => void shiftAudioDelay(0.1)}>+0.1s</button>
+              </div>
+            </div>
+          </div>
+        {/if}
+      </div>
 
-      <button
-        class="icon-btn"
-        type="button"
-        disabled={!workable}
-        title={`${t("controls.subtitleTrack")} (V)`}
-        aria-label={t("controls.subtitleTrack")}
-        onclick={() => void cycleSubtitleTrack()}
-      >
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path
-            d="M20 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zM4 12h4v2H4v-2zm10 6H4v-2h10v2zm6 0h-4v-2h4v2zm0-4H10v-2h10v2z"
-          />
-        </svg>
-      </button>
+      <div class="popover-anchor">
+        <button
+          class="icon-btn"
+          class:armed={openPopover === "sub"}
+          type="button"
+          disabled={!workable}
+          title={`${t("controls.subtitleTrack")} (V)`}
+          aria-label={t("controls.subtitleTrack")}
+          aria-haspopup="menu"
+          aria-expanded={openPopover === "sub"}
+          use:motionPop
+          onclick={() => togglePopover("sub")}
+        >
+          <Captions size={18} strokeWidth={1.9} />
+        </button>
+        {#if openPopover === "sub"}
+          <div class="track-popover" role="menu">
+            <div class="popover-list">
+              <button
+                type="button"
+                role="menuitemradio"
+                aria-checked={$subtitleTracks.every((tr) => !tr.selected)}
+                onclick={() => {
+                  closePopover();
+                  void selectSubtitleTrack(null);
+                }}
+              >
+                <span class="pop-check">
+                  {#if $subtitleTracks.every((tr) => !tr.selected)}
+                    <Check size={13} strokeWidth={2.5} />
+                  {/if}
+                </span>
+                <span>{t("controls.trackOff")}</span>
+              </button>
+              {#each $subtitleTracks as entry (entry.id)}
+                <button
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={entry.selected}
+                  onclick={() => {
+                    closePopover();
+                    void selectSubtitleTrack(entry.id);
+                  }}
+                >
+                  <span class="pop-check">
+                    {#if entry.selected}
+                      <Check size={13} strokeWidth={2.5} />
+                    {/if}
+                  </span>
+                  <span class="pop-label">{trackName(entry)}</span>
+                </button>
+              {/each}
+            </div>
+            <div class="popover-sep"></div>
+            <button
+              type="button"
+              class="popover-action"
+              role="menuitem"
+              onclick={() => {
+                closePopover();
+                void pickAndAttachSubtitle();
+              }}
+            >
+              <Plus size={13} strokeWidth={2.2} />
+              <span>{t("controls.addSubtitle")}</span>
+            </button>
+            <div class="popover-delay">
+              <span>{t("controls.delay")}</span>
+              <div class="delay-btns">
+                <button type="button" onclick={() => void shiftSubDelay(-0.1)}>−0.1s</button>
+                <button type="button" onclick={() => void shiftSubDelay(0.1)}>+0.1s</button>
+              </div>
+            </div>
+          </div>
+        {/if}
+      </div>
 
       <span class="toolbar-divider" aria-hidden="true"></span>
 
@@ -297,9 +540,10 @@
         title={t("controls.miniPlayer")}
         aria-label={t("controls.miniPlayer")}
         aria-pressed={$miniPlayer}
+        use:motionPop
         onclick={() => void enterMiniPlayer()}
       >
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18v14H3V5zm2 2v10h14V7H5zm7 5h5v3h-5v-3z" /></svg>
+        <PictureInPicture2 size={18} strokeWidth={1.9} />
       </button>
 
       <button
@@ -308,13 +552,10 @@
         disabled={!workable}
         title={`${t("controls.snapshot")} (Shift+S)`}
         aria-label={t("controls.snapshot")}
+        use:motionPop
         onclick={() => void takeSnapshot()}
       >
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path
-            d="M9 2 7.17 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2h-3.17L15 2H9zm3 15c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5z"
-          />
-        </svg>
+        <Camera size={18} strokeWidth={1.9} />
       </button>
 
       <button
@@ -322,16 +563,14 @@
         type="button"
         title={`${t($fullscreen ? "controls.leaveFullscreen" : "controls.fullscreen")} (F)`}
         aria-label={t($fullscreen ? "controls.leaveFullscreen" : "controls.fullscreen")}
+        use:motionPop
         onclick={() => void toggleFullscreen()}
       >
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          {#if $fullscreen}
-            <!-- leave fullscreen: standard compress glyph, corners folding in -->
-            <path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z" />
-          {:else}
-            <path d="M4 4h6v2H6v4H4V4zm10 0h6v6h-2V6h-4V4zM4 14h2v4h4v2H4v-6zm14 0h2v6h-6v-2h4v-4z" />
-          {/if}
-        </svg>
+        {#if $fullscreen}
+          <Minimize2 size={18} strokeWidth={1.9} />
+        {:else}
+          <Maximize2 size={18} strokeWidth={1.9} />
+        {/if}
       </button>
 
       <button
@@ -341,13 +580,22 @@
         title={`${t("controls.playlist")} (Ctrl+L)`}
         aria-label={t("controls.playlist")}
         aria-pressed={$playlistOpen}
+        use:motionPop
         onclick={() => void togglePlaylist()}
       >
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path
-            d="M15 6H3v2h12V6zm0 4H3v2h12v-2zM3 16h7v-2H3v2zm14-10v8.18c-.31-.11-.65-.18-1-.18-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3V8h3V6h-5z"
-          />
-        </svg>
+        <ListMusic size={18} strokeWidth={1.9} />
+      </button>
+
+      <button
+        class="icon-btn"
+        class:armed={$settingsDialogOpen}
+        type="button"
+        title={`${t("settingsDialog.title")} (Ctrl+,)`}
+        aria-label={t("settingsDialog.title")}
+        use:motionPop
+        onclick={() => settingsDialogOpen.update((v) => !v)}
+      >
+        <SlidersHorizontal size={16} strokeWidth={1.9} />
       </button>
     </div>
   </div>
@@ -364,7 +612,7 @@
     gap: 2px;
     padding: 6px 14px 6px;
     z-index: 20;
-    background: linear-gradient(to top, rgba(5, 5, 7, 0.97), rgba(10, 10, 13, 0.86));
+    background: var(--bar-fade);
     border-top: 1px solid var(--border);
     backdrop-filter: blur(16px);
     transition:
@@ -384,7 +632,7 @@
    * the frame show through and lean on the blur for legibility.
    */
   .control-bar.fullscreen {
-    background: linear-gradient(to top, rgba(5, 5, 7, 0.78), rgba(10, 10, 13, 0.42));
+    background: var(--bar-fade-soft);
     backdrop-filter: blur(8px);
   }
 
@@ -396,11 +644,11 @@
   .control-bar.mini .button-row,
   .control-bar.mini .group { gap: 1px; }
   .control-bar.mini .icon-btn { width: 23px; height: 23px; }
-  .control-bar.mini .icon-btn svg { width: 15px; height: 15px; }
+  .control-bar.mini .icon-btn :global(svg) { width: 15px; height: 15px; }
   .control-bar.mini .play-btn { width: 25px; height: 25px; }
-  .control-bar.mini .play-btn svg { width: 16px; height: 16px; }
+  .control-bar.mini .play-btn :global(svg) { width: 16px; height: 16px; }
   .control-bar.mini .volume-bar { width: 48px; height: 12px; margin: 0 2px; }
-  .control-bar.mini .time-label { margin-left: 3px; font-size: 9px; }
+  .control-bar.mini .time-label { margin-inline-start: 3px; font-size: 9px; }
   .control-bar.mini input[type="range"]::-webkit-slider-thumb { width: 10px; height: 10px; }
 
   .button-row {
@@ -442,14 +690,23 @@
       color var(--transition-fast);
   }
 
-  .icon-btn svg {
+  .icon-btn :global(svg) {
     width: 18px;
     height: 18px;
-    fill: currentColor;
+    flex: none;
+  }
+
+  /* Directional transport glyphs (previous / play / next) mirror in RTL so
+     they point along the flow of an Arabic interface, matching the mirrored
+     bars. Symmetric glyphs (pause, stop) need no class, and non-directional
+     ones (mute, camera, playlist) are left un-mirrored on purpose: a flip
+     would only distort their artwork. */
+  .icon-btn.mirror :global(svg) {
+    transform: scaleX(-1);
   }
 
   .icon-btn:hover:enabled {
-    background: rgba(255, 255, 255, 0.07);
+    background: var(--hover);
     color: var(--text);
   }
 
@@ -474,13 +731,13 @@
     color: var(--accent);
   }
 
-  .play-btn svg {
-    width: 22px;
-    height: 22px;
+  .play-btn :global(svg) {
+    width: 21px;
+    height: 21px;
   }
 
   .time-label {
-    margin-left: 8px;
+    margin-inline-start: 8px;
     font-size: 12px;
     font-variant-numeric: tabular-nums;
     color: var(--text-dim);
@@ -503,7 +760,7 @@
 
   .speed-value { min-width: 48px; color: var(--accent); }
   .speed-control:hover:enabled,
-  .speed-value:hover:enabled { background: rgba(255, 255, 255, 0.07); color: var(--text); }
+  .speed-value:hover:enabled { background: var(--hover); color: var(--text); }
   .speed-control:disabled,
   .speed-value:disabled { opacity: 0.35; cursor: default; }
 
@@ -511,6 +768,12 @@
    * Sliders keep a thin 4px ink but a 24px hit area, paint the played share
    * in the accent, and expand slightly while hovered. `--progress` is set
    * inline per render.
+   *
+   * Both bars mirror in RTL locales (dir + --fill-dir below): the timeline
+   * zero sits on the right, so the fill starts there and the native thumb
+   * (which follows the dir attribute) agrees with it. The volume bar follows
+   * the seek bar so the two mirrored inks read as one consistent control
+   * language instead of contradicting each other on the same row.
    */
   input[type="range"] {
     -webkit-appearance: none;
@@ -518,9 +781,9 @@
     height: 20px;
     background-color: transparent;
     background-image: linear-gradient(
-      to right,
+      var(--fill-dir, to right),
       var(--accent) var(--progress, 0%),
-      rgba(255, 255, 255, 0.24) var(--progress, 0%)
+      var(--track) var(--progress, 0%)
     );
     background-size: 100% 4px;
     background-position: center;
@@ -528,6 +791,11 @@
     outline: none;
     cursor: pointer;
     transition: background-size var(--transition-fast);
+  }
+
+  .seek-bar.rtl,
+  .volume-bar.rtl {
+    --fill-dir: to left;
   }
 
   /* Neutralize the engine's default track paint; the stripe above is the ink. */
@@ -540,10 +808,7 @@
   }
 
   input[type="range"]:disabled {
-    background-image: linear-gradient(
-      rgba(255, 255, 255, 0.1),
-      rgba(255, 255, 255, 0.1)
-    );
+    background-image: linear-gradient(var(--track-idle), var(--track-idle));
     cursor: default;
   }
 
@@ -555,21 +820,21 @@
     border-radius: 50%;
     background: var(--accent);
     box-shadow:
-      0 1px 3px rgba(0, 0, 0, 0.5),
-      0 0 0 4px rgba(255, 212, 0, 0.14);
+      var(--thumb-shadow),
+      0 0 0 4px color-mix(in srgb, var(--accent) 14%, transparent);
     transition: box-shadow var(--transition-fast);
   }
 
   input[type="range"]:hover:enabled::-webkit-slider-thumb {
     box-shadow:
-      0 1px 3px rgba(0, 0, 0, 0.5),
-      0 0 0 6px rgba(255, 212, 0, 0.22);
+      var(--thumb-shadow),
+      0 0 0 6px color-mix(in srgb, var(--accent) 22%, transparent);
   }
 
   input[type="range"]:focus-visible::-webkit-slider-thumb {
     box-shadow:
-      0 1px 3px rgba(0, 0, 0, 0.5),
-      0 0 0 6px rgba(255, 212, 0, 0.4);
+      var(--thumb-shadow),
+      0 0 0 6px color-mix(in srgb, var(--accent) 40%, transparent);
   }
 
   input[type="range"]:disabled::-webkit-slider-thumb {
@@ -581,7 +846,64 @@
     position: relative;
   }
 
+  .buffer-fill {
+    position: absolute;
+    top: 50%;
+    inset-inline-start: 0;
+    height: 4px;
+    transform: translateY(-50%);
+    border-radius: 2px;
+    background: color-mix(in srgb, var(--text) 22%, transparent);
+    pointer-events: none;
+  }
+
+  .chapter-marks {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+  }
+
+  .ab-range {
+    position: absolute;
+    top: 50%;
+    height: 6px;
+    transform: translateY(-50%);
+    border-radius: 3px;
+    background: color-mix(in srgb, var(--accent) 45%, transparent);
+    pointer-events: none;
+  }
+
+  .bookmark-marks {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+  }
+
+  .bookmark-dot {
+    position: absolute;
+    top: 50%;
+    width: 6px;
+    height: 6px;
+    transform: translate(-50%, -50%);
+    border-radius: 50%;
+    background: var(--accent);
+    box-shadow: 0 0 0 1.5px var(--bg);
+    z-index: 2;
+  }
+
+  .chapter-tick {
+    position: absolute;
+    top: 50%;
+    width: 2px;
+    height: 8px;
+    transform: translate(-50%, -50%);
+    border-radius: 1px;
+    background: color-mix(in srgb, var(--bg) 80%, transparent);
+  }
+
   .seek-bar {
+    position: relative;
+    z-index: 1;
     display: block;
     width: 100%;
   }
@@ -591,6 +913,9 @@
     position: absolute;
     bottom: calc(100% + 6px);
     transform: translateX(-50%);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
     padding: 3px 8px;
     border: 1px solid var(--border);
     border-radius: var(--radius-sm);
@@ -600,6 +925,124 @@
     font-variant-numeric: tabular-nums;
     pointer-events: none;
     white-space: nowrap;
+    box-shadow: var(--shadow-sm);
+  }
+
+  .tip-chapter {
+    color: var(--accent);
+    max-width: 180px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .tip-sep {
+    color: var(--text-faint);
+  }
+
+  .popover-anchor {
+    position: relative;
+    display: inline-flex;
+  }
+
+  .track-popover {
+    position: absolute;
+    bottom: calc(100% + 10px);
+    inset-inline-end: 0;
+    min-width: 210px;
+    max-width: 280px;
+    padding: 5px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    background: var(--bg-elevated);
+    color: var(--text);
+    box-shadow: var(--shadow-lg);
+    z-index: 50;
+  }
+
+  .popover-list {
+    display: flex;
+    flex-direction: column;
+    max-height: 220px;
+    overflow-y: auto;
+  }
+
+  .track-popover button[role="menuitemradio"],
+  .popover-action {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    min-height: 28px;
+    padding: 4px 8px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text);
+    font: inherit;
+    font-size: 12.5px;
+    text-align: start;
+    cursor: pointer;
+    transition: background var(--transition-fast), color var(--transition-fast);
+  }
+
+  .track-popover button[role="menuitemradio"]:hover,
+  .popover-action:hover {
+    background: var(--hover);
+    color: var(--accent);
+  }
+
+  .pop-check {
+    width: 14px;
+    height: 14px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    color: var(--accent);
+  }
+
+  .pop-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .popover-sep {
+    height: 1px;
+    margin: 4px 4px;
+    background: var(--border);
+  }
+
+  .popover-delay {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 4px 8px;
+    font-size: 11.5px;
+    color: var(--text-dim);
+  }
+
+  .delay-btns {
+    display: inline-flex;
+    gap: 4px;
+  }
+
+  .delay-btns button {
+    padding: 2px 6px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text);
+    font: inherit;
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    cursor: pointer;
+  }
+
+  .delay-btns button:hover {
+    border-color: var(--accent-soft);
+    color: var(--accent);
   }
 
   .volume-bar {

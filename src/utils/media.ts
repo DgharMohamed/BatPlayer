@@ -12,16 +12,20 @@ import {
   loadFile,
   resolveMediaPaths,
   savePosition,
+  setPaused,
 } from "../api/player";
+import type { MediaResolve } from "../api/player";
 import { t } from "../i18n";
 import { playPaths } from "../stores/playlist";
 import {
+  clearResume,
   currentPath,
   currentTime,
   duration,
   idle,
   loadingName,
   queueResume,
+  refreshTracks,
   showNotice,
 } from "../stores/player";
 import { formatTime } from "./time";
@@ -30,11 +34,147 @@ function baseName(path: string): string {
   return path.split(/[\\/]/).pop() ?? path;
 }
 
-/** True when `path` names one of the media formats the player accepts. */
+const SUPPORTED_URL_PROTOCOLS = new Set([
+  "http:",
+  "https:",
+  "rtsp:",
+  "rtsps:",
+  "rtmp:",
+  "rtmps:",
+  "mms:",
+]);
+
+/** Trims whitespace and surrounding quotes/angle brackets from pasted URLs. */
+export function normalizeUrlInput(raw: string): string {
+  let cleaned = raw.trim();
+  if (
+    cleaned.length >= 2 &&
+    ((cleaned.startsWith('"') && cleaned.endsWith('"')) ||
+      (cleaned.startsWith("'") && cleaned.endsWith("'")) ||
+      (cleaned.startsWith("<") && cleaned.endsWith(">")))
+  ) {
+    cleaned = cleaned.slice(1, -1).trim();
+  }
+  // Auto-upgrade bare web video URLs missing a scheme.
+  if (
+    cleaned &&
+    !cleaned.includes("://") &&
+    !/\s/.test(cleaned) &&
+    /^(www\.|youtu\.be\/|(m\.)?youtube\.com\/|vimeo\.com\/|dailymotion\.com\/|twitch\.tv\/|kick\.com\/|x\.com\/|twitter\.com\/|reddit\.com\/|tiktok\.com\/)/i.test(
+      cleaned,
+    )
+  ) {
+    cleaned = `https://${cleaned}`;
+  }
+  return cleaned;
+}
+
+/**
+ * Extracts and validates one or more unique network URLs from arbitrary pasted
+ * text (newline-, space-, or comma-separated, quoted, or wrapped in `<...>`).
+ */
+export function parseMediaUrls(raw: string): string[] {
+  const tokens = raw.split(/[\r\n\s,]+/).filter(Boolean);
+  const seen = new Set<string>();
+  const urls: string[] = [];
+  for (const token of tokens) {
+    // Strip trailing punctuation often copied from chat/articles.
+    const trimmed = token.replace(/[);.]+$/, "");
+    const candidate = normalizeUrlInput(trimmed);
+    if (isNetworkUrl(candidate) && !seen.has(candidate)) {
+      seen.add(candidate);
+      urls.push(candidate);
+    }
+  }
+  return urls;
+}
+
+/** True when a URL looks like a direct media/stream file rather than a page. */
+export function isDirectStreamUrl(url: string): boolean {
+  try {
+    const parsed = new URL(normalizeUrlInput(url));
+    const protocol = parsed.protocol.toLowerCase();
+    if (protocol !== "http:" && protocol !== "https:") {
+      return true;
+    }
+    const pathname = parsed.pathname.toLowerCase();
+    if (pathname.endsWith(".m3u8") || pathname.endsWith(".mpd") || pathname.endsWith(".m3u")) {
+      return true;
+    }
+    return MEDIA_EXTENSIONS.some((ext) => pathname.endsWith(`.${ext}`));
+  } catch {
+    return false;
+  }
+}
+
+/** Short label (hostname or protocol) for showing a URL preview badge. */
+export function urlHostBadge(url: string): string {
+  try {
+    const parsed = new URL(normalizeUrlInput(url));
+    return parsed.hostname.replace(/^www\./i, "") || parsed.protocol.replace(/:$/, "");
+  } catch {
+    return url;
+  }
+}
+
+/**
+ * True when `path` is a valid network stream URL. Validates both protocol
+ * and a non-empty hostname via `new URL`, matching the stream protocols mpv
+ * can open (HTTP(S), RTSP(S), RTMP(S), MMS).
+ */
+export function isNetworkUrl(path: string): boolean {
+  const candidate = normalizeUrlInput(path);
+  if (!candidate || !candidate.includes("://")) {
+    return false;
+  }
+  try {
+    const parsed = new URL(candidate);
+    return (
+      SUPPORTED_URL_PROTOCOLS.has(parsed.protocol.toLowerCase()) &&
+      parsed.hostname.length > 0
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Flat display name for a URL (playlist row, loading plate, recent list):
+ * the last path segment when it names a file, otherwise the site itself.
+ * A "page" link carries a routing word instead of a file — `…/watch?v=x`
+ * would otherwise be labelled "watch" in every list it appears in.
+ */
+export function urlDisplayName(url: string): string {
+  try {
+    const parsed = new URL(url);
+    const segment = parsed.pathname.split("/").filter(Boolean).pop() ?? "";
+    if (!segment.includes(".")) {
+      return parsed.hostname.replace(/^www\./i, "");
+    }
+    return segment;
+  } catch {
+    return baseName(url);
+  }
+}
+
+/** Reveals the display name of a playable path, file or URL alike. */
+export function displayName(path: string): string {
+  return isNetworkUrl(path) ? urlDisplayName(path) : baseName(path);
+}
+
+/**
+ * True when `path` names one of the media formats the player accepts.
+ * Network URLs stream regardless of their "extension" (a YouTube page has
+ * none), except external-subtitle-style deflate endings, which keep the
+ * attach-instead-of-play rule through `openMediaPath`.
+ */
 export function isMediaPath(path: string): boolean {
   const lower = path.toLowerCase();
   if (SUBTITLE_EXTENSIONS.some((extension) => lower.endsWith(`.${extension}`))) {
     return false;
+  }
+  if (isNetworkUrl(path)) {
+    return true;
   }
   return MEDIA_EXTENSIONS.some((extension) => lower.endsWith(`.${extension}`));
 }
@@ -51,6 +191,8 @@ export async function attachSubtitlePath(path: string): Promise<void> {
   try {
     await addSubtitleFile(path);
     showNotice(`${name} — ${t("notices.subtitleAttached")}`, "info");
+    // The attached file is a new track row (external) in the Subtitle menu.
+    void refreshTracks();
   } catch (error) {
     showNotice(`${name}: ${String(error)}`, "error");
   }
@@ -98,8 +240,11 @@ export async function openMediaPath(path: string): Promise<void> {
     return;
   }
 
+  const name = displayName(path);
   await saveCurrentProgress();
-  loadingName.set(baseName(path));
+  loadingName.set(name);
+  // The opener owns the resume slot: nothing may survive this load.
+  clearResume();
   try {
     const resume = await loadFile(path);
     currentPath.set(path);
@@ -110,7 +255,43 @@ export async function openMediaPath(path: string): Promise<void> {
       showNotice(`${t("notices.resumedAt")} ${formatTime(resume.position)}`, "info");
     }
   } catch (error) {
-    showNotice(`${baseName(path)}: ${String(error)}`, "error");
+    showNotice(`${name}: ${String(error)}`, "error");
+  }
+}
+
+/**
+ * Reopens a network stream in place and continues the session it interrupts —
+ * what the Video ▸ Quality swap needs.
+ *
+ * mpv reads `ytdl-format` when a stream *starts* loading, so a quality change
+ * necessarily costs one reload; everything else is carried over: the position
+ * measured at the click (not the stored resume point, floored at 5s and up to
+ * 5s stale), the play/pause state, and — because the engine keeps decoding
+ * the old stream while the new URL resolves — a paused session stays silent
+ * through the hand-over.
+ */
+export async function reopenStream(
+  path: string,
+  position: number,
+  keepPaused: boolean,
+): Promise<void> {
+  await saveCurrentProgress();
+  loadingName.set(displayName(path));
+  // The opener owns the resume slot: nothing may survive this load.
+  clearResume();
+  try {
+    queueResume(path, Math.max(0, position), keepPaused);
+    await loadFile(path);
+    currentPath.set(path);
+    if (keepPaused) {
+      // `load_file` clears mpv's sticky pause to guarantee the new file plays;
+      // with a stream the *old* one keeps playing until the new one opens, so
+      // re-pause right away and let the queued resume carry the state over.
+      await setPaused(true);
+    }
+  } catch (error) {
+    clearResume();
+    showNotice(`${displayName(path)}: ${String(error)}`, "error");
   }
 }
 
@@ -122,10 +303,10 @@ export async function pickAndOpenMedia(): Promise<void> {
   try {
     const picked = await open({
       multiple: false,
-      title: "Open media",
+      title: t("dialogs.openMedia"),
       filters: [
-        { name: "Media files", extensions: MEDIA_EXTENSIONS },
-        { name: "All files", extensions: ["*"] },
+        { name: t("dialogs.mediaFiles"), extensions: MEDIA_EXTENSIONS },
+        { name: t("dialogs.allFiles"), extensions: ["*"] },
       ],
     });
     if (typeof picked === "string") {
@@ -149,23 +330,35 @@ export async function pickAndOpenMedia(): Promise<void> {
  * (subtitle drops) or report an empty folder (the folder picker).
  */
 export async function playDroppedSources(paths: string[]): Promise<boolean> {
-  let resolved;
-  try {
-    resolved = await resolveMediaPaths(paths);
-  } catch (error) {
-    // The scan is Rust-side and pure; a failure here loses the drop.
-    showNotice(`${t("notices.resolverFailed")}: ${String(error)}`, "error");
+  // Network URLs bypass the local scanner entirely (it verifies files on
+  // disk): they queue straight into `playPaths` and stream through mpv.
+  const urls = paths.filter(isNetworkUrl);
+  const local = paths.filter((path) => !isNetworkUrl(path));
+
+  let resolved: MediaResolve | undefined;
+  if (local.length > 0) {
+    try {
+      resolved = await resolveMediaPaths(local);
+    } catch (error) {
+      // The scan is Rust-side and pure; a failure here loses the local
+      // part of the drop (any queued URLs still play).
+      if (urls.length === 0) {
+        showNotice(`${t("notices.resolverFailed")}: ${String(error)}`, "error");
+        return false;
+      }
+    }
+  }
+
+  const files = [...(resolved?.files ?? []), ...urls];
+  if (files.length === 0) {
     return false;
   }
-  if (resolved.files.length === 0) {
-    return false;
-  }
-  if (resolved.truncated) {
+  if (resolved?.truncated) {
     // Huge scans stop at the queue limit in Rust; say so rather than
     // silently dropping the tail of the folder.
     showNotice(t("notices.queueTruncated"), "info");
   }
-  playPaths(resolved.files);
+  playPaths(files);
   return true;
 }
 
@@ -179,7 +372,7 @@ export async function pickAndOpenFolder(): Promise<void> {
     const picked = await open({
       multiple: false,
       directory: true,
-      title: "Open folder",
+      title: t("dialogs.openFolder"),
     });
     if (typeof picked === "string") {
       const queued = await playDroppedSources([picked]);
@@ -197,10 +390,10 @@ export async function pickAndAttachSubtitle(): Promise<void> {
   try {
     const picked = await open({
       multiple: false,
-      title: "Open subtitle",
+      title: t("dialogs.openSubtitle"),
       filters: [
-        { name: "Subtitle files", extensions: SUBTITLE_EXTENSIONS },
-        { name: "All files", extensions: ["*"] },
+        { name: t("dialogs.subtitleFiles"), extensions: SUBTITLE_EXTENSIONS },
+        { name: t("dialogs.allFiles"), extensions: ["*"] },
       ],
     });
     if (typeof picked === "string") {
